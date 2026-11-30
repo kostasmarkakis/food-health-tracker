@@ -1,4 +1,4 @@
-const SCOPES = "https://www.googleapis.com/auth/spreadsheets";
+const SCOPES = "https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/drive.file";
 const NUTRI_MAP = { A: 100, B: 75, C: 50, D: 25, E: 0 };
 const NUTRI_RANK = { A: 5, B: 4, C: 3, D: 2, E: 1 };
 
@@ -36,9 +36,33 @@ const ENERGY_COLUMNS = [
 
 const ALL_COLUMN_DEFS = [...CORE_COLUMNS, ...NUTRIENT_COLUMNS, ...ENERGY_COLUMNS];
 
+// Weekly targets for Nutrient Completeness (9 adequacy nutrients)
+const WEEKLY_NUTRIENT_TARGETS = [
+  { key: "fiber", target: 175 },
+  { key: "protein", target: 392 },
+  { key: "potassium", target: 24500 },
+  { key: "magnesium", target: 2450 },
+  { key: "calcium", target: 7000 },
+  { key: "iron", target: 77 },
+  { key: "vitC", target: 700 },
+  { key: "vitA", target: 5250 },
+  { key: "vitB12", target: 28 }
+];
+
+// Weekly reference limits for Guardrail Score (6 energy/limit nutrients)
+const WEEKLY_GUARDRAIL_LIMITS = [
+  { key: "calories", limit: 14000 },
+  { key: "totalFat", limit: 490 },
+  { key: "satFat", limit: 154 },
+  { key: "carbs", limit: 1820 },
+  { key: "sugars", limit: 630 },
+  { key: "sodium", limit: 14000 }
+];
+
 const COLS_STORAGE_KEY = "fht_visible_columns";
 const NUTRIENTS_GROUP_KEY = "fht_show_nutrients";
 const ENERGY_GROUP_KEY = "fht_show_energy";
+const PHOTOS_STORAGE_KEY = "fht_product_photos";
 
 let tokenClient = null;
 let accessToken = null;
@@ -46,10 +70,16 @@ let foods = [];
 let lookupByName = {};
 let lookupLoaded = false;
 let headerMap = {};
-let sheetSummary = {};
 let html5QrCode = null;
 let currentSortField = "healthScore";
 let isSyncingScroll = false;
+let selectedFoodName = null;
+let productPhotos = loadProductPhotos();
+
+function setText(id, value) {
+  const el = document.getElementById(id);
+  if (el) el.textContent = value;
+}
 
 function normKey(str) {
   return String(str || "").trim().toLowerCase().replace(/\s+/g, " ");
@@ -57,9 +87,37 @@ function normKey(str) {
 
 function parseNum(val) {
   if (val === undefined || val === null || val === "") return null;
+  if (typeof val === "number") return Number.isFinite(val) ? val : null;
   const cleaned = String(val).replace(/,/g, "").replace("%", "").trim();
   const n = parseFloat(cleaned);
   return Number.isFinite(n) ? n : null;
+}
+
+function loadProductPhotos() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(PHOTOS_STORAGE_KEY));
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function saveProductPhotos() {
+  localStorage.setItem(PHOTOS_STORAGE_KEY, JSON.stringify(productPhotos));
+}
+
+function normalizeImageUrl(raw) {
+  const url = String(raw || "").trim();
+  if (!url) return "";
+  const fileMatch = url.match(/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/);
+  if (fileMatch && fileMatch[1]) {
+    return `https://lh3.googleusercontent.com/d/${fileMatch[1]}`;
+  }
+  const idMatch = url.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+  if (url.includes("drive.google.com") && idMatch && idMatch[1]) {
+    return `https://lh3.googleusercontent.com/d/${idMatch[1]}`;
+  }
+  return url;
 }
 
 // --- Top Scrollbar Sync ---
@@ -67,9 +125,10 @@ function syncTopScrollBar() {
   const wrap = document.getElementById("foodList");
   const topBar = document.getElementById("topScrollBar");
   const topInner = document.getElementById("topScrollInner");
-  const table = wrap.querySelector(".food-table");
+  if (!wrap || !topBar || !topInner) return;
 
-  if (!table) {
+  const table = wrap.querySelector(".food-table");
+  if (!table || wrap.offsetParent === null) {
     topBar.classList.add("hidden");
     return;
   }
@@ -92,6 +151,7 @@ function syncTopScrollBar() {
 function initScrollSyncListeners() {
   const wrap = document.getElementById("foodList");
   const topBar = document.getElementById("topScrollBar");
+  if (!wrap || !topBar) return;
 
   wrap.addEventListener("scroll", () => {
     if (isSyncingScroll) return;
@@ -116,7 +176,8 @@ function initScrollSyncListeners() {
 const getSettings = () => ({
   clientId: localStorage.getItem("fht_client_id") || "",
   sheetId: localStorage.getItem("fht_sheet_id") || "1X6ZyKBCrsx6eM8zWT15s_CDtFV4zZMlzCXpUoSsB54c",
-  sheetName: localStorage.getItem("fht_sheet_name") || "Overall"
+  sheetName: localStorage.getItem("fht_sheet_name") || "Overall",
+  driveFolderId: localStorage.getItem("fht_drive_folder_id") || ""
 });
 
 function getCoreVisibleColumns() {
@@ -145,12 +206,8 @@ function getActiveColumns() {
   const cols = getCoreVisibleColumns()
     .map(key => ALL_COLUMN_DEFS.find(c => c.key === key))
     .filter(Boolean);
-  if (isNutrientsGroupEnabled()) {
-    cols.push(...NUTRIENT_COLUMNS);
-  }
-  if (isEnergyGroupEnabled()) {
-    cols.push(...ENERGY_COLUMNS);
-  }
+  if (isNutrientsGroupEnabled()) cols.push(...NUTRIENT_COLUMNS);
+  if (isEnergyGroupEnabled()) cols.push(...ENERGY_COLUMNS);
   return cols;
 }
 
@@ -170,29 +227,38 @@ function syncColumnControls() {
   document.querySelectorAll('#columnToggles input[type="checkbox"]').forEach((cb) => {
     cb.checked = activeCore.has(cb.dataset.col);
   });
-  document.getElementById("toggleNutrientsGroup").checked = isNutrientsGroupEnabled();
-  document.getElementById("toggleEnergyGroup").checked = isEnergyGroupEnabled();
+  const nutCb = document.getElementById("toggleNutrientsGroup");
+  const engCb = document.getElementById("toggleEnergyGroup");
+  if (nutCb) nutCb.checked = isNutrientsGroupEnabled();
+  if (engCb) engCb.checked = isEnergyGroupEnabled();
 }
 
 function loadSettingsUI() {
   const s = getSettings();
-  document.getElementById("clientIdInput").value = s.clientId;
-  document.getElementById("sheetIdInput").value = s.sheetId;
-  document.getElementById("sheetNameInput").value = s.sheetName;
+  const clientIdEl = document.getElementById("clientIdInput");
+  const sheetIdEl = document.getElementById("sheetIdInput");
+  const sheetNameEl = document.getElementById("sheetNameInput");
+  const driveFolderEl = document.getElementById("driveFolderInput");
+  if (clientIdEl) clientIdEl.value = s.clientId;
+  if (sheetIdEl) sheetIdEl.value = s.sheetId;
+  if (sheetNameEl) sheetNameEl.value = s.sheetName;
+  if (driveFolderEl) driveFolderEl.value = s.driveFolderId;
+
   if (!s.clientId) {
-    document.getElementById("settingsPanel").classList.remove("hidden");
+    document.getElementById("settingsPanel")?.classList.remove("hidden");
   }
 }
 
-document.getElementById("settingsToggleBtn").addEventListener("click", () => {
-  document.getElementById("settingsPanel").classList.toggle("hidden");
+document.getElementById("settingsToggleBtn")?.addEventListener("click", () => {
+  document.getElementById("settingsPanel")?.classList.toggle("hidden");
 });
 
-document.getElementById("saveSettingsBtn").addEventListener("click", () => {
+document.getElementById("saveSettingsBtn")?.addEventListener("click", () => {
   localStorage.setItem("fht_client_id", document.getElementById("clientIdInput").value.trim());
   localStorage.setItem("fht_sheet_id", document.getElementById("sheetIdInput").value.trim());
   localStorage.setItem("fht_sheet_name", document.getElementById("sheetNameInput").value.trim() || "Overall");
-  document.getElementById("settingsPanel").classList.add("hidden");
+  localStorage.setItem("fht_drive_folder_id", document.getElementById("driveFolderInput").value.trim());
+  document.getElementById("settingsPanel")?.classList.add("hidden");
 
   if (accessToken) {
     lookupLoaded = false;
@@ -216,38 +282,165 @@ function initGoogleAuth() {
         return;
       }
       accessToken = resp.access_token;
-      document.getElementById("authBtn").textContent = "Connected ✓";
+      setText("authBtn", "Connected ✓");
       setStatus("Synced with Google Sheets");
       fetchSheetData();
     }
   });
 }
 
-function requestToken() {
+function requestToken(promptType = "") {
   const { clientId } = getSettings();
   if (!clientId) {
-    document.getElementById("settingsPanel").classList.remove("hidden");
+    document.getElementById("settingsPanel")?.classList.remove("hidden");
     alert("Please enter your Google OAuth Client ID first.");
     return;
   }
   if (!tokenClient) initGoogleAuth();
-  tokenClient.requestAccessToken({ prompt: "" });
+  tokenClient.requestAccessToken({ prompt: promptType });
 }
 
-document.getElementById("authBtn").addEventListener("click", requestToken);
-document.getElementById("refreshBtn").addEventListener("click", () => {
+document.getElementById("authBtn")?.addEventListener("click", () => requestToken(""));
+document.getElementById("refreshBtn")?.addEventListener("click", () => {
   lookupLoaded = false;
   fetchSheetData();
 });
 
 function setStatus(msg) {
-  document.getElementById("syncStatus").textContent = msg;
+  setText("syncStatus", msg);
 }
 
-// --- Scoring Logic (Matches Overall Sheet Formula) ---
+// --- Scoring & Dashboard Equations (Column M indicators computed in code) ---
 function computeHealthScore(nutriGrade, yuka, off, epi) {
   const nutriNum = NUTRI_MAP[(nutriGrade || "C").toUpperCase()] ?? 50;
   return (nutriNum + Number(yuka || 0) + Number(off || 0) + Number(epi || 50)) / 4;
+}
+
+function computeDashboardIndicators(foodList, lookupMap) {
+  if (!foodList || !foodList.length) {
+    return {
+      servingsPerDay: null,
+      foodQualityScore: null,
+      nutrientCompleteness: null,
+      guardrailScore: null,
+      overallHealthScore: null
+    };
+  }
+
+  // 1. Servings / day: total weekly grams divided by (211g standard serving * 7 days)
+  const totalWeeklyGrams = foodList.reduce((sum, f) => sum + (Number(f.weeklyGrams) || 0), 0);
+  const servingGrams = 211;
+  const servingsPerDay = totalWeeklyGrams / (servingGrams * 7);
+
+  // 2. Food Quality Score: exposure-weighted average of product Health Scores
+  const weightedHealthSum = foodList.reduce(
+    (sum, f) => sum + (Number(f.healthScore) || 0) * (Number(f.weeklyGrams) || 0),
+    0
+  );
+  const simpleHealthAvg =
+    foodList.reduce((sum, f) => sum + (Number(f.healthScore) || 0), 0) / foodList.length;
+  const foodQualityScore =
+    totalWeeklyGrams > 0 ? weightedHealthSum / totalWeeklyGrams : simpleHealthAvg;
+
+  // Aggregate weekly nutrient & energy intake from Lookup (/100g) * Weekly Quantity (g) / 100
+  const weeklyTotals = {};
+  for (const col of [...NUTRIENT_COLUMNS, ...ENERGY_COLUMNS]) {
+    weeklyTotals[col.key] = 0;
+  }
+
+  for (const f of foodList) {
+    const wGrams = Number(f.weeklyGrams) || 0;
+    if (wGrams <= 0) continue;
+    const lookup = lookupMap[normKey(f.name)];
+    if (!lookup) continue;
+
+    for (const col of [...NUTRIENT_COLUMNS, ...ENERGY_COLUMNS]) {
+      const per100g = lookup[col.key];
+      if (typeof per100g === "number" && Number.isFinite(per100g)) {
+        weeklyTotals[col.key] += (per100g * wGrams) / 100;
+      }
+    }
+  }
+
+  // 3. Nutrient Completeness: geometric mean of capped coverage ratios across 9 adequacy nutrients
+  const cappedRatios = WEEKLY_NUTRIENT_TARGETS.map(({ key, target }) => {
+    const total = weeklyTotals[key] || 0;
+    return Math.min(1, target > 0 ? total / target : 0);
+  });
+  const positiveRatios = cappedRatios.filter(r => r > 0);
+  const nutrientCompleteness =
+    positiveRatios.length === WEEKLY_NUTRIENT_TARGETS.length
+      ? Math.pow(
+          positiveRatios.reduce((prod, r) => prod * r, 1),
+          1 / WEEKLY_NUTRIENT_TARGETS.length
+        ) * 100
+      : (cappedRatios.reduce((sum, r) => sum + r, 0) / WEEKLY_NUTRIENT_TARGETS.length) * 100;
+
+  // 4. Guardrail Score: mean of adherence scores 100 * min(1, limit / total) across 6 metrics
+  const adherenceScores = WEEKLY_GUARDRAIL_LIMITS.map(({ key, limit }) => {
+    const total = weeklyTotals[key] || 0;
+    if (total <= 0) return 100;
+    return 100 * Math.min(1, limit / total);
+  });
+  const guardrailScore =
+    adherenceScores.reduce((sum, s) => sum + s, 0) / adherenceScores.length;
+
+  // 5. Overall Health Score: weighted blend (25% Food Quality + 40% Nutrient Completeness + 35% Guardrail)
+  const overallHealthScore =
+    0.25 * foodQualityScore + 0.40 * nutrientCompleteness + 0.35 * guardrailScore;
+
+  return {
+    servingsPerDay,
+    foodQualityScore,
+    nutrientCompleteness,
+    guardrailScore,
+    overallHealthScore
+  };
+}
+
+// --- Google Drive Photo Upload ---
+async function uploadPhotoToGoogleDrive(file, productName) {
+  if (!accessToken) {
+    requestToken("consent");
+    throw new Error("Sign in with Google to grant Drive upload access, then try again.");
+  }
+
+  const { driveFolderId } = getSettings();
+  const safeSlug = String(productName || "food")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "") || "food";
+  const ext = (file.name.split(".").pop() || "jpg").toLowerCase();
+
+  const metadata = { name: `${safeSlug}-${Date.now()}.${ext}` };
+  if (driveFolderId) metadata.parents = [driveFolderId];
+
+  const form = new FormData();
+  form.append("metadata", new Blob([JSON.stringify(metadata)], { type: "application/json" }));
+  form.append("file", file);
+
+  const uploadRes = await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${accessToken}` },
+    body: form
+  });
+  const uploadData = await uploadRes.json();
+  if (!uploadRes.ok || !uploadData.id) {
+    throw new Error(uploadData.error?.message || "Drive upload failed.");
+  }
+
+  const fileId = uploadData.id;
+
+  await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/permissions`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({ role: "reader", type: "anyone" })
+  });
+
+  return `https://lh3.googleusercontent.com/d/${fileId}`;
 }
 
 // --- Google Sheets Read / Write ---
@@ -256,7 +449,7 @@ async function fetchLookupDataIfNeeded(force = false) {
   if (lookupLoaded && !force) return;
 
   const { sheetId } = getSettings();
-  const url = `https://sheets.googleapis.com/v4/spreadsheets/${sheetId}/values/${encodeURIComponent("Lookup")}!A1:P250`;
+  const url = `https://sheets.googleapis.com/v4/spreadsheets/${sheetId}/values/${encodeURIComponent("Lookup")}!A1:P250?valueRenderOption=UNFORMATTED_VALUE`;
   const res = await fetch(url, {
     headers: { Authorization: `Bearer ${accessToken}` }
   });
@@ -297,7 +490,7 @@ async function fetchSheetData() {
   const { sheetId, sheetName } = getSettings();
   setStatus("Loading sheet...");
 
-  const url = `https://sheets.googleapis.com/v4/spreadsheets/${sheetId}/values/${encodeURIComponent(sheetName)}!A1:P250`;
+  const url = `https://sheets.googleapis.com/v4/spreadsheets/${sheetId}/values/${encodeURIComponent(sheetName)}!A1:P250?valueRenderOption=UNFORMATTED_VALUE`;
   const res = await fetch(url, {
     headers: { Authorization: `Bearer ${accessToken}` }
   });
@@ -306,7 +499,7 @@ async function fetchSheetData() {
   if (data.error) {
     if (res.status === 401) {
       accessToken = null;
-      document.getElementById("authBtn").textContent = "Sign in with Google";
+      setText("authBtn", "Sign in with Google");
       setStatus("Session expired — click Sign in with Google");
     } else {
       setStatus("Sheet error: " + data.error.message);
@@ -319,7 +512,7 @@ async function fetchSheetData() {
     return;
   }
 
-  const headers = data.values[0].map(h => h.trim().toLowerCase());
+  const headers = data.values[0].map(h => String(h || "").trim().toLowerCase());
   headerMap = {
     name: headers.findIndex(h => h === "product name" || h.includes("product") || h === "food"),
     qtyLabel: headers.findIndex(h => h === "quantity"),
@@ -334,19 +527,12 @@ async function fetchSheetData() {
     impact: headers.findIndex(h => h.includes("impact"))
   };
 
-  sheetSummary = {};
-  data.values.slice(1, 10).forEach(row => {
-    if (row[12] && row[13] !== undefined) {
-      sheetSummary[row[12].trim().toLowerCase()] = parseFloat(row[13]);
-    }
-  });
-
   foods = data.values.slice(1)
     .filter(row => row[headerMap.name >= 0 ? headerMap.name : 0])
     .map((row, idx) => {
       const name = String(row[headerMap.name >= 0 ? headerMap.name : 0] || "").trim();
       const qtyLabel = headerMap.qtyLabel >= 0 ? (row[headerMap.qtyLabel] || "") : "";
-      const nutri = (row[headerMap.nutri] || "C").toUpperCase();
+      const nutri = String(row[headerMap.nutri] || "C").toUpperCase();
       const yuka = parseNum(row[headerMap.yuka]) ?? 0;
       const off = parseNum(row[headerMap.off]) ?? 0;
       const epi = headerMap.epi >= 0 ? (parseNum(row[headerMap.epi]) ?? 50) : 50;
@@ -362,9 +548,7 @@ async function fetchSheetData() {
       return { rowNumber: idx + 2, name, qtyLabel, nutri, yuka, off, epi, healthScore, grams, freq, weeklyGrams, impact };
     });
 
-  if (isNutrientsGroupEnabled() || isEnergyGroupEnabled()) {
-    await fetchLookupDataIfNeeded();
-  }
+  await fetchLookupDataIfNeeded();
 
   setStatus(`Synced (${foods.length} items) • ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`);
   renderApp();
@@ -410,13 +594,149 @@ async function appendFoodRow(item) {
   }
 }
 
+// --- Product Detail Panel (Right Hand Side) ---
+function openProductDetail(foodName) {
+  selectedFoodName = foodName;
+  renderDetailPanel();
+  renderCatalog();
+}
+
+function closeProductDetail() {
+  selectedFoodName = null;
+  document.getElementById("productDetailPanel")?.classList.add("hidden");
+  document.getElementById("catalogLayout")?.classList.remove("has-detail");
+  renderCatalog();
+  requestAnimationFrame(syncTopScrollBar);
+}
+
+function renderDetailPanel() {
+  const panel = document.getElementById("productDetailPanel");
+  const layout = document.getElementById("catalogLayout");
+  if (!panel || !layout) return;
+
+  const food = foods.find(f => f.name === selectedFoodName);
+  if (!food) {
+    panel.classList.add("hidden");
+    layout.classList.remove("has-detail");
+    return;
+  }
+
+  panel.classList.remove("hidden");
+  layout.classList.add("has-detail");
+
+  setText("detailProductName", food.name);
+  setText("detailSubMeta", `Portion: ${food.grams || 0}g • Weekly: ${food.weeklyGrams || 0}g/wk`);
+
+  const photoUrl = productPhotos[normKey(food.name)] || "";
+  const imgEl = document.getElementById("detailPhotoImg");
+  const placeholderEl = document.getElementById("detailPhotoPlaceholder");
+  const urlInputEl = document.getElementById("detailPhotoUrlInput");
+
+  if (urlInputEl) urlInputEl.value = photoUrl;
+  setText("detailPhotoStatus", "");
+
+  if (imgEl && placeholderEl) {
+    if (photoUrl) {
+      imgEl.src = photoUrl;
+      imgEl.classList.remove("hidden");
+      placeholderEl.classList.add("hidden");
+    } else {
+      imgEl.removeAttribute("src");
+      imgEl.classList.add("hidden");
+      placeholderEl.classList.remove("hidden");
+    }
+  }
+
+  const lookup = lookupByName[normKey(food.name)] || {};
+  const infoRows = [
+    ["Nutri-Score", food.nutri],
+    ["Yuka Score", food.yuka],
+    ["Open Food Facts", food.off],
+    ["Epi Score", food.epi],
+    ["Health Score", Number(food.healthScore).toFixed(1)],
+    ["Dietary Impact", Number(food.impact).toFixed(1)],
+    ["Portion (g)", formatMetricVal(food.grams)],
+    ["Frequency (/wk)", formatMetricVal(food.freq)],
+    ["Weekly Qty (g)", formatMetricVal(food.weeklyGrams)],
+    ...NUTRIENT_COLUMNS.map(c => [c.label, formatMetricVal(lookup[c.key])]),
+    ...ENERGY_COLUMNS.map(c => [c.label, formatMetricVal(lookup[c.key])])
+  ];
+
+  const tableWrap = document.getElementById("detailInfoTableWrap");
+  if (tableWrap) {
+    tableWrap.innerHTML = `
+      <table class="detail-info-table">
+        <tbody>
+          ${infoRows.map(([label, val]) => `
+            <tr>
+              <th>${escapeHtml(label)}</th>
+              <td><strong>${escapeHtml(String(val))}</strong></td>
+            </tr>
+          `).join("")}
+        </tbody>
+      </table>
+    `;
+  }
+
+  requestAnimationFrame(syncTopScrollBar);
+}
+
+document.getElementById("closeDetailBtn")?.addEventListener("click", closeProductDetail);
+
+document.getElementById("savePhotoUrlBtn")?.addEventListener("click", () => {
+  if (!selectedFoodName) return;
+  const rawVal = document.getElementById("detailPhotoUrlInput").value.trim();
+  const normalized = normalizeImageUrl(rawVal);
+  const key = normKey(selectedFoodName);
+
+  if (normalized) {
+    productPhotos[key] = normalized;
+  } else {
+    delete productPhotos[key];
+  }
+  saveProductPhotos();
+  setText("detailPhotoStatus", normalized ? "Photo saved." : "Photo cleared.");
+  renderDetailPanel();
+  renderCatalog();
+});
+
+document.getElementById("removePhotoBtn")?.addEventListener("click", () => {
+  if (!selectedFoodName) return;
+  delete productPhotos[normKey(selectedFoodName)];
+  saveProductPhotos();
+  setText("detailPhotoStatus", "Photo removed.");
+  renderDetailPanel();
+  renderCatalog();
+});
+
+document.getElementById("detailPhotoFileInput")?.addEventListener("change", async (e) => {
+  const file = e.target.files?.[0];
+  if (!file || !selectedFoodName) return;
+
+  const targetName = selectedFoodName;
+  setText("detailPhotoStatus", "Uploading to Google Drive...");
+
+  try {
+    const directUrl = await uploadPhotoToGoogleDrive(file, targetName);
+    productPhotos[normKey(targetName)] = directUrl;
+    saveProductPhotos();
+    setText("detailPhotoStatus", "Uploaded to Google Drive and linked!");
+    renderDetailPanel();
+    renderCatalog();
+  } catch (err) {
+    setText("detailPhotoStatus", err.message || "Could not upload to Google Drive.");
+  } finally {
+    e.target.value = "";
+  }
+});
+
 // --- Sorting & Filtering ---
 function getActiveFilterDetails() {
   const details = {};
 
-  const nutriVal = document.getElementById("filterNutri").value;
-  if (nutriVal !== "ALL") {
-    details.nutri = `= ${nutriVal}`;
+  const nutriEl = document.getElementById("filterNutri");
+  if (nutriEl && nutriEl.value !== "ALL") {
+    details.nutri = `= ${nutriEl.value}`;
   }
 
   const numericDefs = [
@@ -428,8 +748,11 @@ function getActiveFilterDetails() {
   ];
 
   numericDefs.forEach(({ key, opId, valId }) => {
-    const op = document.getElementById(opId).value;
-    const rawVal = document.getElementById(valId).value;
+    const opEl = document.getElementById(opId);
+    const valEl = document.getElementById(valId);
+    if (!opEl || !valEl) return;
+    const op = opEl.value;
+    const rawVal = valEl.value;
     if (op !== "any" && rawVal !== "" && !Number.isNaN(parseFloat(rawVal))) {
       const symbol = op === "gte" ? "≥" : "≤";
       details[key] = `${symbol} ${parseFloat(rawVal)}`;
@@ -454,11 +777,13 @@ function updateFilterIndicators(filterDetails) {
     const badge = document.getElementById(badgeId);
     const row = document.querySelector(`.filter-row[data-filter-col="${key}"]`);
     if (detail) {
-      badge.textContent = detail;
-      badge.classList.remove("hidden");
+      if (badge) {
+        badge.textContent = detail;
+        badge.classList.remove("hidden");
+      }
       if (row) row.classList.add("is-filtered");
     } else {
-      badge.classList.add("hidden");
+      if (badge) badge.classList.add("hidden");
       if (row) row.classList.remove("is-filtered");
     }
   });
@@ -472,8 +797,11 @@ function getFoodMetricValue(food, field) {
 }
 
 function matchesNumericFilter(value, opId, valId) {
-  const op = document.getElementById(opId).value;
-  const rawVal = document.getElementById(valId).value;
+  const opEl = document.getElementById(opId);
+  const valEl = document.getElementById(valId);
+  if (!opEl || !valEl) return true;
+  const op = opEl.value;
+  const rawVal = valEl.value;
   if (op === "any" || rawVal === "") return true;
   const threshold = parseFloat(rawVal);
   if (isNaN(threshold)) return true;
@@ -492,9 +820,7 @@ function compareFoods(a, b, field, dir) {
   } else {
     diff = (Number(getFoodMetricValue(a, field)) || 0) - (Number(getFoodMetricValue(b, field)) || 0);
   }
-  if (diff === 0) {
-    return a.name.localeCompare(b.name);
-  }
+  if (diff === 0) return a.name.localeCompare(b.name);
   return dir === "asc" ? diff : -diff;
 }
 
@@ -519,18 +845,10 @@ function renderColumnCell(food, colKey, isSortedCol, isFilteredCol) {
   if (isFilteredCol) classes.push("filtered-col-cell");
   const cls = classes.length ? ` class="${classes.join(" ")}"` : "";
 
-  if (colKey === "nutri") {
-    return `<td${cls}><strong>${escapeHtml(food.nutri)}</strong></td>`;
-  }
-  if (colKey === "yuka") {
-    return `<td${cls}>${food.yuka}</td>`;
-  }
-  if (colKey === "off") {
-    return `<td${cls}>${food.off}</td>`;
-  }
-  if (colKey === "epi") {
-    return `<td${cls}>${food.epi}</td>`;
-  }
+  if (colKey === "nutri") return `<td${cls}><strong>${escapeHtml(food.nutri)}</strong></td>`;
+  if (colKey === "yuka") return `<td${cls}>${food.yuka}</td>`;
+  if (colKey === "off") return `<td${cls}>${food.off}</td>`;
+  if (colKey === "epi") return `<td${cls}>${food.epi}</td>`;
   if (colKey === "healthScore") {
     const val = Number(food.healthScore);
     return `<td${cls}><span class="badge ${scoreBadgeClass(val)}">${val.toFixed(1)}</span></td>`;
@@ -545,44 +863,43 @@ function renderColumnCell(food, colKey, isSortedCol, isFilteredCol) {
 }
 
 function renderApp() {
-  document.getElementById("foodCount").textContent = foods.length;
-  document.getElementById("totalItems").textContent = foods.length;
+  setText("foodCount", foods.length);
+  setText("totalItems", foods.length);
 
-  if (foods.length > 0) {
-    const overall = sheetSummary["overall health score"];
-    const foodQuality = sheetSummary["food quality score"];
-    const avg = foods.reduce((acc, f) => acc + f.healthScore, 0) / foods.length;
-
-    document.getElementById("avgScore").textContent = !isNaN(overall) ? overall.toFixed(1) : avg.toFixed(1);
-
-    const totalWeeklyG = foods.reduce((acc, f) => acc + f.weeklyGrams, 0);
-    const weighted = !isNaN(foodQuality)
-      ? foodQuality
-      : (totalWeeklyG > 0 ? foods.reduce((acc, f) => acc + f.healthScore * f.weeklyGrams, 0) / totalWeeklyG : avg);
-    document.getElementById("weightedScore").textContent = weighted.toFixed(1);
-  }
+  const indicators = computeDashboardIndicators(foods, lookupByName);
+  setText("overallHealthScore", indicators.overallHealthScore !== null ? indicators.overallHealthScore.toFixed(1) : "—");
+  setText("foodQualityScore", indicators.foodQualityScore !== null ? indicators.foodQualityScore.toFixed(1) : "—");
+  setText("nutrientCompletenessScore", indicators.nutrientCompleteness !== null ? indicators.nutrientCompleteness.toFixed(1) : "—");
+  setText("guardrailScore", indicators.guardrailScore !== null ? indicators.guardrailScore.toFixed(1) : "—");
+  setText("servingsPerDay", indicators.servingsPerDay !== null ? indicators.servingsPerDay.toFixed(1) : "—");
 
   const top = [...foods]
     .sort((a, b) => (b.impact || b.weeklyGrams) - (a.impact || a.weeklyGrams))
     .slice(0, 8);
 
-  document.getElementById("topFoodsList").innerHTML = top.map(f => `
-    <div class="food-item">
-      <div>
-        <strong>${escapeHtml(f.name)}</strong>
-        <div class="food-meta">Nutri ${f.nutri} • Yuka ${f.yuka} • OFF ${f.off} • Epi ${f.epi}${f.weeklyGrams ? ` • ${f.weeklyGrams}g/wk` : ""}</div>
+  const topListEl = document.getElementById("topFoodsList");
+  if (topListEl) {
+    topListEl.innerHTML = top.map(f => `
+      <div class="food-item">
+        <div>
+          <strong>${escapeHtml(f.name)}</strong>
+          <div class="food-meta">Nutri ${f.nutri} • Yuka ${f.yuka} • OFF ${f.off} • Epi ${f.epi}${f.weeklyGrams ? ` • ${f.weeklyGrams}g/wk` : ""}</div>
+        </div>
+        <span class="badge ${scoreBadgeClass(f.healthScore)}">${f.healthScore.toFixed(1)}</span>
       </div>
-      <span class="badge ${scoreBadgeClass(f.healthScore)}">${f.healthScore.toFixed(1)}</span>
-    </div>
-  `).join("");
+    `).join("");
+  }
 
   renderCatalog();
+  if (selectedFoodName) {
+    renderDetailPanel();
+  }
 }
 
 function renderCatalog() {
-  const q = document.getElementById("searchInput").value.trim().toLowerCase();
-  const nutriFilter = document.getElementById("filterNutri").value;
-  const sortDir = document.getElementById("sortDirBtn").dataset.dir || "desc";
+  const q = (document.getElementById("searchInput")?.value || "").trim().toLowerCase();
+  const nutriFilter = document.getElementById("filterNutri")?.value || "ALL";
+  const sortDir = document.getElementById("sortDirBtn")?.dataset.dir || "desc";
   const activeCols = getActiveColumns();
   const sortField = resolveSortField(activeCols);
   const arrow = sortDir === "asc" ? "↑" : "↓";
@@ -592,8 +909,10 @@ function renderCatalog() {
 
   const activeColDef = ALL_COLUMN_DEFS.find(c => c.key === sortField);
   const sortLabel = sortField === "name" ? "Product" : (activeColDef ? activeColDef.label : sortField);
-  document.getElementById("sortSummaryBadge").innerHTML =
-    `<strong>${escapeHtml(sortLabel)} ${arrow}</strong>`;
+  const sortBadgeEl = document.getElementById("sortSummaryBadge");
+  if (sortBadgeEl) {
+    sortBadgeEl.innerHTML = `<strong>${escapeHtml(sortLabel)} ${arrow}</strong>`;
+  }
 
   const filtered = foods
     .filter((f) => {
@@ -609,14 +928,11 @@ function renderCatalog() {
     .sort((a, b) => compareFoods(a, b, sortField, sortDir));
 
   const filteredColsCount = Object.keys(filterDetails).length;
-  const filterSummaryText = filteredColsCount > 0
-    ? ` • ${filteredColsCount} filtered`
-    : "";
-
-  document.getElementById("filteredCount").textContent =
-    `Showing ${filtered.length} of ${foods.length}${filterSummaryText}`;
+  const filterSummaryText = filteredColsCount > 0 ? ` • ${filteredColsCount} filtered` : "";
+  setText("filteredCount", `Showing ${filtered.length} of ${foods.length}${filterSummaryText}`);
 
   const container = document.getElementById("foodList");
+  if (!container) return;
 
   if (filtered.length === 0) {
     container.innerHTML = `<p class="hint" style="padding:12px;">No matching foods found.</p>`;
@@ -645,14 +961,19 @@ function renderCatalog() {
   }).join("");
 
   const bodyRows = filtered.map((f) => {
+    const isSelected = selectedFoodName === f.name;
+    const rowClass = isSelected ? ' class="selected-row"' : "";
     const nameCellClasses = ["sticky-col"];
     if (isNameSorted) nameCellClasses.push("sorted-col-cell");
+    const hasPhoto = Boolean(productPhotos[normKey(f.name)]);
+    const photoIcon = hasPhoto ? '<span class="photo-dot" title="Has photo">🖼️</span>' : "";
+
     const metricCells = activeCols
       .map((col) => renderColumnCell(f, col.key, col.key === sortField, Boolean(filterDetails[col.key])))
       .join("");
     return `
-      <tr>
-        <td class="${nameCellClasses.join(" ")}"><strong>${escapeHtml(f.name)}</strong></td>
+      <tr${rowClass}>
+        <td class="${nameCellClasses.join(" ")}"><button type="button" class="product-link-btn" data-product-name="${escapeHtml(f.name)}">${escapeHtml(f.name)}</button>${photoIcon}</td>
         ${metricCells}
       </tr>
     `;
@@ -690,6 +1011,12 @@ function renderCatalog() {
     });
   });
 
+  container.querySelectorAll("button[data-product-name]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      openProductDetail(btn.dataset.productName);
+    });
+  });
+
   requestAnimationFrame(syncTopScrollBar);
 }
 
@@ -710,18 +1037,19 @@ async function handleGroupToggle(storageKey, isChecked) {
     await fetchLookupDataIfNeeded();
     setStatus(`Synced (${foods.length} items) • ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`);
     renderCatalog();
+    if (selectedFoodName) renderDetailPanel();
   }
 }
 
-document.getElementById("toggleNutrientsGroup").addEventListener("change", (e) => {
+document.getElementById("toggleNutrientsGroup")?.addEventListener("change", (e) => {
   handleGroupToggle(NUTRIENTS_GROUP_KEY, e.currentTarget.checked);
 });
 
-document.getElementById("toggleEnergyGroup").addEventListener("change", (e) => {
+document.getElementById("toggleEnergyGroup")?.addEventListener("change", (e) => {
   handleGroupToggle(ENERGY_GROUP_KEY, e.currentTarget.checked);
 });
 
-document.getElementById("sortDirBtn").addEventListener("click", (e) => {
+document.getElementById("sortDirBtn")?.addEventListener("click", (e) => {
   const btn = e.currentTarget;
   const nextDir = btn.dataset.dir === "desc" ? "asc" : "desc";
   btn.dataset.dir = nextDir;
@@ -729,7 +1057,7 @@ document.getElementById("sortDirBtn").addEventListener("click", (e) => {
   renderCatalog();
 });
 
-document.getElementById("resetFiltersBtn").addEventListener("click", () => {
+document.getElementById("resetFiltersBtn")?.addEventListener("click", () => {
   document.getElementById("searchInput").value = "";
   document.getElementById("filterNutri").value = "ALL";
   currentSortField = "healthScore";
@@ -758,26 +1086,29 @@ document.getElementById("resetFiltersBtn").addEventListener("click", () => {
   "opHealth", "valHealth",
   "opImpact", "valImpact"
 ].forEach((id) => {
-  document.getElementById(id).addEventListener("input", renderCatalog);
-  document.getElementById(id).addEventListener("change", renderCatalog);
+  const el = document.getElementById(id);
+  if (el) {
+    el.addEventListener("input", renderCatalog);
+    el.addEventListener("change", renderCatalog);
+  }
 });
 
 // --- Add Form & Live Preview ---
 function updatePreview() {
   const score = computeHealthScore(
-    document.getElementById("fNutri").value,
-    document.getElementById("fYuka").value,
-    document.getElementById("fOff").value,
-    document.getElementById("fEpi").value
+    document.getElementById("fNutri")?.value,
+    document.getElementById("fYuka")?.value,
+    document.getElementById("fOff")?.value,
+    document.getElementById("fEpi")?.value
   );
-  document.getElementById("previewScore").textContent = score.toFixed(1);
+  setText("previewScore", score.toFixed(1));
 }
 
 ["fNutri", "fYuka", "fOff", "fEpi"].forEach(id => {
-  document.getElementById(id).addEventListener("input", updatePreview);
+  document.getElementById(id)?.addEventListener("input", updatePreview);
 });
 
-document.getElementById("addFoodForm").addEventListener("submit", async (e) => {
+document.getElementById("addFoodForm")?.addEventListener("submit", async (e) => {
   e.preventDefault();
   const nutri = document.getElementById("fNutri").value;
   const yuka = parseFloat(document.getElementById("fYuka").value);
@@ -799,7 +1130,7 @@ document.getElementById("addFoodForm").addEventListener("submit", async (e) => {
 });
 
 // --- Open Food Facts Barcode Scanner ---
-document.getElementById("scanBarcodeBtn").addEventListener("click", async () => {
+document.getElementById("scanBarcodeBtn")?.addEventListener("click", async () => {
   const readerEl = document.getElementById("reader");
   const stopBtn = document.getElementById("stopScanBtn");
   const statusEl = document.getElementById("offStatus");
@@ -820,15 +1151,15 @@ document.getElementById("scanBarcodeBtn").addEventListener("click", async () => 
   );
 });
 
-document.getElementById("stopScanBtn").addEventListener("click", stopScanner);
+document.getElementById("stopScanBtn")?.addEventListener("click", stopScanner);
 
 async function stopScanner() {
   if (html5QrCode) {
     try { await html5QrCode.stop(); } catch (_) {}
     html5QrCode = null;
   }
-  document.getElementById("reader").classList.add("hidden");
-  document.getElementById("stopScanBtn").classList.add("hidden");
+  document.getElementById("reader")?.classList.add("hidden");
+  document.getElementById("stopScanBtn")?.classList.add("hidden");
 }
 
 async function lookupOpenFoodFacts(barcode) {
@@ -861,7 +1192,10 @@ function switchTab(tabName) {
   document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t.dataset.tab === tabName));
   document.querySelectorAll(".tab-content").forEach(c => c.classList.toggle("active", c.id === `tab-${tabName}`));
   if (tabName === "catalog") {
-    requestAnimationFrame(syncTopScrollBar);
+    renderCatalog();
+    requestAnimationFrame(() => {
+      syncTopScrollBar();
+    });
   }
 }
 
@@ -870,7 +1204,7 @@ document.querySelectorAll(".tab").forEach(btn => {
 });
 
 function escapeHtml(str) {
-  return str.replace(/[&<>"']/g, m => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
+  return String(str).replace(/[&<>"']/g, m => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
 }
 
 window.addEventListener("load", () => {

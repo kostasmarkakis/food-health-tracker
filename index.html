@@ -40,6 +40,10 @@
       Main Sheet Tab Name
       <input type="text" id="sheetNameInput" value="Overall" />
     </label>
+    <label>
+      Google Drive Folder ID for Product Photos (Optional)
+      <input type="text" id="driveFolderInput" placeholder="Leave blank for My Drive root" />
+    </label>
     <div class="row-actions">
       <button id="saveSettingsBtn" class="btn btn-primary">Save & Sync</button>
     </div>
@@ -57,11 +61,23 @@
     <div class="kpi-grid">
       <div class="card kpi">
         <span class="kpi-label">Overall Health Score</span>
-        <strong id="avgScore" class="kpi-value">—</strong>
+        <strong id="overallHealthScore" class="kpi-value">—</strong>
       </div>
       <div class="card kpi">
         <span class="kpi-label">Food Quality Score</span>
-        <strong id="weightedScore" class="kpi-value">—</strong>
+        <strong id="foodQualityScore" class="kpi-value">—</strong>
+      </div>
+      <div class="card kpi">
+        <span class="kpi-label">Nutrient Completeness</span>
+        <strong id="nutrientCompletenessScore" class="kpi-value">—</strong>
+      </div>
+      <div class="card kpi">
+        <span class="kpi-label">Guardrail Score</span>
+        <strong id="guardrailScore" class="kpi-value">—</strong>
+      </div>
+      <div class="card kpi">
+        <span class="kpi-label">Servings / day</span>
+        <strong id="servingsPerDay" class="kpi-value">—</strong>
       </div>
       <div class="card kpi">
         <span class="kpi-label">Tracked Foods</span>
@@ -78,10 +94,9 @@
     </div>
   </main>
 
-  <!-- Food Catalog View: Options on Left + Separate Food List Table on Right -->
+  <!-- Food Catalog View -->
   <main id="tab-catalog" class="tab-content">
-    <div class="catalog-split-layout">
-      <!-- Left Hand Side: Options Table -->
+    <div id="catalogLayout" class="catalog-split-layout">
       <aside class="card options-sidebar">
         <div class="options-header">
           <h2>Options</h2>
@@ -234,21 +249,50 @@
         </table>
       </aside>
 
-      <!-- Right Hand Side: Separate Food List Table -->
       <section class="card food-list-panel">
         <div class="food-list-header">
           <h2>Food List</h2>
           <span id="filteredCount" class="hint">Showing 0 foods</span>
         </div>
-        <p class="hint">Click any column header to sort. Product column stays frozen while scrolling horizontally.</p>
+        <p class="hint">Click a product name to open its details on the right. Click a column header to sort.</p>
 
-        <!-- Single Synced Scrollbar at Top -->
         <div id="topScrollBar" class="top-scroll-bar hidden" title="Scroll table horizontally">
           <div id="topScrollInner" class="top-scroll-inner"></div>
         </div>
 
         <div id="foodList" class="table-wrap"></div>
       </section>
+
+      <aside id="productDetailPanel" class="card detail-panel hidden">
+        <div class="detail-header">
+          <div>
+            <h2 id="detailProductName">Product Name</h2>
+            <p id="detailSubMeta" class="hint" style="margin-bottom:0;"></p>
+          </div>
+          <button type="button" id="closeDetailBtn" class="btn btn-ghost" title="Close details">✕</button>
+        </div>
+
+        <div class="detail-photo-box">
+          <img id="detailPhotoImg" class="detail-photo hidden" alt="Product photo" />
+          <div id="detailPhotoPlaceholder" class="detail-photo-placeholder">No photo yet</div>
+        </div>
+
+        <div class="detail-upload-controls">
+          <label class="btn btn-secondary detail-file-btn">
+            📤 Upload to Google Drive
+            <input type="file" id="detailPhotoFileInput" accept="image/*" class="hidden" />
+          </label>
+          <button type="button" id="removePhotoBtn" class="btn btn-ghost">Remove</button>
+        </div>
+
+        <div class="detail-url-row">
+          <input type="url" id="detailPhotoUrlInput" placeholder="Paste Google Drive share link or image URL..." />
+          <button type="button" id="savePhotoUrlBtn" class="btn btn-primary">Save</button>
+        </div>
+        <p id="detailPhotoStatus" class="hint"></p>
+
+        <div id="detailInfoTableWrap" class="detail-info-wrap"></div>
+      </aside>
     </div>
   </main>
 
@@ -257,7 +301,6 @@
     <div class="card">
       <h2>Add Product to Google Sheet</h2>
 
-      <!-- Barcode Scanner Box -->
       <div class="scanner-box">
         <div class="row-actions">
           <button type="button" id="scanBarcodeBtn" class="btn btn-secondary">📷 Scan Barcode (Open Food Facts)</button>
