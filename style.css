@@ -17,10 +17,10 @@ body {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   background: var(--bg);
   color: var(--text);
-  max-width: 1220px;
+  width: 100%;
+  max-width: min(1760px, 96vw);
   margin: 0 auto;
-  padding: 16px;
-  padding-bottom: 64px;
+  padding: 16px 24px 64px;
 }
 
 .topbar {
@@ -347,12 +347,12 @@ input, select {
 .catalog-layout {
   display: grid;
   grid-template-columns: 1fr;
-  gap: 14px;
+  gap: 16px;
   align-items: start;
 }
 
 .catalog-layout.has-detail {
-  grid-template-columns: minmax(0, 1.65fr) minmax(300px, 1fr);
+  grid-template-columns: minmax(0, 1.85fr) minmax(360px, 1.05fr);
 }
 
 .catalog-main {
@@ -416,8 +416,8 @@ input, select {
 
 .catalog-workspace {
   display: grid;
-  grid-template-columns: 235px minmax(0, 1fr);
-  gap: 12px;
+  grid-template-columns: 250px minmax(0, 1fr);
+  gap: 14px;
   margin-top: 12px;
   align-items: start;
 }
@@ -756,7 +756,7 @@ input, select {
 
 .detail-photo-box {
   width: 100%;
-  min-height: 170px;
+  min-height: 190px;
   border-radius: 8px;
   overflow: hidden;
   background: #0b1220;
@@ -782,12 +782,12 @@ input, select {
   background: var(--surface);
   border-radius: 8px;
   overflow: hidden;
-  min-height: 170px;
+  min-height: 190px;
 }
 
 .detail-photo-main {
   width: 100%;
-  max-height: 220px;
+  max-height: 250px;
   object-fit: cover;
   display: block;
   cursor: zoom-in;
@@ -1033,6 +1033,10 @@ input, select {
 }
 
 @media (max-width: 900px) {
+  body {
+    max-width: 100%;
+    padding: 12px 14px 64px;
+  }
   .catalog-layout.has-detail {
     grid-template-columns: 1fr;
   }
