@@ -80,6 +80,9 @@ let selectedFoodName = null;
 let productPhotos = loadProductPhotos();
 let topMetric = localStorage.getItem(TOP_METRIC_STORAGE_KEY) || "impact";
 let topSortDir = localStorage.getItem(TOP_SORT_DIR_STORAGE_KEY) === "asc" ? "asc" : "desc";
+let activeDashboardPanel = null; // "coverage" | "guardrail" | null
+let sheetCoverageRatios = null;
+let sheetGuardrailAdherence = null;
 
 function setText(id, value) {
   const el = document.getElementById(id);
@@ -96,6 +99,30 @@ function parseNum(val) {
   const cleaned = String(val).replace(/,/g, "").replace("%", "").trim();
   const n = parseFloat(cleaned);
   return Number.isFinite(n) ? n : null;
+}
+
+function parsePercentOrNumber(val) {
+  if (val === undefined || val === null || val === "") return null;
+  if (typeof val === "number") {
+    return Number.isFinite(val) ? (val > 0 && val <= 2 ? val * 100 : val) : null;
+  }
+  const str = String(val).trim();
+  const hasPct = str.includes("%");
+  const num = parseFloat(str.replace("%", "").replace(/,/g, "").trim());
+  if (!Number.isFinite(num)) return null;
+  if (!hasPct && num > 0 && num <= 2) return num * 100;
+  return num;
+}
+
+// Custom 5-tier color scale: <50 purple | 50-75 red | 75-99 orange | 100-110 blue | 110+ green
+function getBandColorClass(rawValue) {
+  const v = Number(rawValue);
+  if (!Number.isFinite(v)) return "";
+  if (v < 50) return "band-purple";
+  if (v < 75) return "band-red";
+  if (v < 100) return "band-orange";
+  if (v <= 110) return "band-blue";
+  return "band-green";
 }
 
 function loadProductPhotos() {
@@ -339,7 +366,7 @@ function setStatus(msg) {
   setText("syncStatus", msg);
 }
 
-// --- Scoring & Dashboard Equations (Column M indicators computed in code) ---
+// --- Scoring & Dashboard Equations ---
 function computeHealthScore(nutriGrade, yuka, off, epi) {
   const nutriNum = NUTRI_MAP[(nutriGrade || "C").toUpperCase()] ?? 50;
   return (nutriNum + Number(yuka || 0) + Number(off || 0) + Number(epi || 50)) / 4;
@@ -356,12 +383,10 @@ function computeDashboardIndicators(foodList, lookupMap) {
     };
   }
 
-  // 1. Servings / day: total weekly grams divided by (211g standard serving * 7 days)
   const totalWeeklyGrams = foodList.reduce((sum, f) => sum + (Number(f.weeklyGrams) || 0), 0);
   const servingGrams = 211;
   const servingsPerDay = totalWeeklyGrams / (servingGrams * 7);
 
-  // 2. Food Quality Score: exposure-weighted average of product Health Scores
   const weightedHealthSum = foodList.reduce(
     (sum, f) => sum + (Number(f.healthScore) || 0) * (Number(f.weeklyGrams) || 0),
     0
@@ -371,7 +396,6 @@ function computeDashboardIndicators(foodList, lookupMap) {
   const foodQualityScore =
     totalWeeklyGrams > 0 ? weightedHealthSum / totalWeeklyGrams : simpleHealthAvg;
 
-  // Aggregate weekly nutrient & energy intake from Lookup (/100g) * Weekly Quantity (g) / 100
   const weeklyTotals = {};
   for (const col of [...NUTRIENT_COLUMNS, ...ENERGY_COLUMNS]) {
     weeklyTotals[col.key] = 0;
@@ -391,7 +415,6 @@ function computeDashboardIndicators(foodList, lookupMap) {
     }
   }
 
-  // 3. Nutrient Completeness: geometric mean of capped coverage ratios across 9 adequacy nutrients
   const cappedRatios = WEEKLY_NUTRIENT_TARGETS.map(({ key, target }) => {
     const total = weeklyTotals[key] || 0;
     return Math.min(1, target > 0 ? total / target : 0);
@@ -405,7 +428,6 @@ function computeDashboardIndicators(foodList, lookupMap) {
         ) * 100
       : (cappedRatios.reduce((sum, r) => sum + r, 0) / WEEKLY_NUTRIENT_TARGETS.length) * 100;
 
-  // 4. Guardrail Score: mean of adherence scores 100 * min(1, limit / total) across 6 metrics
   const adherenceScores = WEEKLY_GUARDRAIL_LIMITS.map(({ key, limit }) => {
     const total = weeklyTotals[key] || 0;
     if (total <= 0) return 100;
@@ -414,7 +436,6 @@ function computeDashboardIndicators(foodList, lookupMap) {
   const guardrailScore =
     adherenceScores.reduce((sum, s) => sum + s, 0) / adherenceScores.length;
 
-  // 5. Overall Health Score: weighted blend (25% Food Quality + 40% Nutrient Completeness + 35% Guardrail)
   const overallHealthScore =
     0.25 * foodQualityScore + 0.40 * nutrientCompleteness + 0.35 * guardrailScore;
 
@@ -426,6 +447,207 @@ function computeDashboardIndicators(foodList, lookupMap) {
     overallHealthScore
   };
 }
+
+// --- Coverage Ratio & Guardrail Adherence Breakdowns ---
+async function fetchNutrientAndGuardrailBreakdowns() {
+  if (!accessToken) return;
+  const { sheetId } = getSettings();
+
+  try {
+    const nutUrl = `https://sheets.googleapis.com/v4/spreadsheets/${sheetId}/values/${encodeURIComponent("Nutrients")}!A1:K6?valueRenderOption=UNFORMATTED_VALUE`;
+    const nutRes = await fetch(nutUrl, { headers: { Authorization: `Bearer ${accessToken}` } });
+    const nutData = await nutRes.json();
+    if (!nutData.error && Array.isArray(nutData.values)) {
+      const covRow = nutData.values.find(r => normKey(r?.[0]).includes("coverage ratio") && !normKey(r?.[0]).includes("capped"));
+      if (covRow) {
+        const keys = ["fiber", "protein", "potassium", "magnesium", "calcium", "iron", "vitC", "vitA", "vitB12"];
+        const parsed = {};
+        keys.forEach((k, idx) => {
+          const pct = parsePercentOrNumber(covRow[idx + 2]);
+          if (pct !== null) parsed[k] = pct;
+        });
+        if (Object.keys(parsed).length) sheetCoverageRatios = parsed;
+      }
+    }
+  } catch (_) {}
+
+  try {
+    const grUrl = `https://sheets.googleapis.com/v4/spreadsheets/${sheetId}/values/${encodeURIComponent("Guardrails")}!A1:H6?valueRenderOption=UNFORMATTED_VALUE`;
+    const grRes = await fetch(grUrl, { headers: { Authorization: `Bearer ${accessToken}` } });
+    const grData = await grRes.json();
+    if (!grData.error && Array.isArray(grData.values)) {
+      const adhRow = grData.values.find(r => normKey(r?.[0]).includes("adherence"));
+      if (adhRow) {
+        const keys = ["calories", "totalFat", "satFat", "carbs", "sugars", "sodium"];
+        const parsed = {};
+        keys.forEach((k, idx) => {
+          const score = parseNum(adhRow[idx + 2]);
+          if (score !== null) parsed[k] = score;
+        });
+        if (Object.keys(parsed).length) sheetGuardrailAdherence = parsed;
+      }
+    }
+  } catch (_) {}
+}
+
+function computeBreakdowns(foodList, lookupMap) {
+  const weeklyTotals = {};
+  for (const col of [...NUTRIENT_COLUMNS, ...ENERGY_COLUMNS]) {
+    weeklyTotals[col.key] = 0;
+  }
+
+  for (const f of foodList || []) {
+    const wGrams = Number(f.weeklyGrams) || 0;
+    if (wGrams <= 0) continue;
+    const lookup = lookupMap[normKey(f.name)];
+    if (!lookup) continue;
+    for (const col of [...NUTRIENT_COLUMNS, ...ENERGY_COLUMNS]) {
+      const per100g = lookup[col.key];
+      if (typeof per100g === "number" && Number.isFinite(per100g)) {
+        weeklyTotals[col.key] += (per100g * wGrams) / 100;
+      }
+    }
+  }
+
+  const nutrientLabels = {
+    fiber: "Fiber",
+    protein: "Protein",
+    potassium: "Potassium",
+    magnesium: "Magnesium",
+    calcium: "Calcium",
+    iron: "Iron",
+    vitC: "Vitamin C",
+    vitA: "Vitamin A",
+    vitB12: "Vitamin B12"
+  };
+
+  const coverageItems = WEEKLY_NUTRIENT_TARGETS.map(({ key, target }) => {
+    const total = weeklyTotals[key] || 0;
+    const computedRatio = target > 0 ? (total / target) * 100 : 0;
+    const ratio = sheetCoverageRatios && sheetCoverageRatios[key] !== undefined
+      ? sheetCoverageRatios[key]
+      : computedRatio;
+    return {
+      key,
+      label: nutrientLabels[key] || key,
+      total,
+      target,
+      ratio
+    };
+  });
+
+  const guardrailLabels = {
+    calories: "Calories",
+    totalFat: "Total Fat",
+    satFat: "Saturated Fat",
+    carbs: "Carbohydrates",
+    sugars: "Sugars",
+    sodium: "Sodium"
+  };
+
+  const guardrailItems = WEEKLY_GUARDRAIL_LIMITS.map(({ key, limit }) => {
+    const total = weeklyTotals[key] || 0;
+    const computedScore = total <= 0 ? 100 : 100 * Math.min(1, limit / total);
+    const adherence = sheetGuardrailAdherence && sheetGuardrailAdherence[key] !== undefined
+      ? sheetGuardrailAdherence[key]
+      : computedScore;
+    return {
+      key,
+      label: guardrailLabels[key] || key,
+      total,
+      limit,
+      adherence
+    };
+  });
+
+  return { coverageItems, guardrailItems };
+}
+
+function renderBreakdownPanels() {
+  const covPanel = document.getElementById("coverageRatioPanel");
+  const grPanel = document.getElementById("guardrailAdherencePanel");
+  const covCard = document.getElementById("nutrientKpiCard");
+  const grCard = document.getElementById("guardrailKpiCard");
+
+  if (!covPanel || !grPanel) return;
+
+  covPanel.classList.toggle("hidden", activeDashboardPanel !== "coverage");
+  grPanel.classList.toggle("hidden", activeDashboardPanel !== "guardrail");
+
+  if (covCard) {
+    covCard.classList.toggle("is-active", activeDashboardPanel === "coverage");
+    covCard.setAttribute("aria-expanded", String(activeDashboardPanel === "coverage"));
+  }
+  if (grCard) {
+    grCard.classList.toggle("is-active", activeDashboardPanel === "guardrail");
+    grCard.setAttribute("aria-expanded", String(activeDashboardPanel === "guardrail"));
+  }
+
+  if (!activeDashboardPanel) return;
+
+  const { coverageItems, guardrailItems } = computeBreakdowns(foods, lookupByName);
+
+  const covListEl = document.getElementById("coverageRatioList");
+  if (covListEl && activeDashboardPanel === "coverage") {
+    covListEl.innerHTML = coverageItems.map((item) => {
+      const cls = getBandColorClass(item.ratio);
+      return `
+        <div class="breakdown-item ${cls}">
+          <div>
+            <div class="breakdown-title">${escapeHtml(item.label)}</div>
+            <div class="breakdown-sub">${formatMetricVal(item.total)} / ${formatMetricVal(item.target)} wk</div>
+          </div>
+          <span class="badge breakdown-metric ${cls}">${item.ratio.toFixed(1)}%</span>
+        </div>
+      `;
+    }).join("");
+  }
+
+  const grListEl = document.getElementById("guardrailAdherenceList");
+  if (grListEl && activeDashboardPanel === "guardrail") {
+    grListEl.innerHTML = guardrailItems.map((item) => {
+      const cls = getBandColorClass(item.adherence);
+      return `
+        <div class="breakdown-item ${cls}">
+          <div>
+            <div class="breakdown-title">${escapeHtml(item.label)}</div>
+            <div class="breakdown-sub">${formatMetricVal(item.total)} / ${formatMetricVal(item.limit)} limit</div>
+          </div>
+          <span class="badge breakdown-metric ${cls}">${item.adherence.toFixed(1)}</span>
+        </div>
+      `;
+    }).join("");
+  }
+}
+
+function toggleDashboardPanel(panelKey) {
+  activeDashboardPanel = activeDashboardPanel === panelKey ? null : panelKey;
+  renderBreakdownPanels();
+}
+
+document.getElementById("nutrientKpiCard")?.addEventListener("click", () => toggleDashboardPanel("coverage"));
+document.getElementById("nutrientKpiCard")?.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" || e.key === " ") {
+    e.preventDefault();
+    toggleDashboardPanel("coverage");
+  }
+});
+
+document.getElementById("guardrailKpiCard")?.addEventListener("click", () => toggleDashboardPanel("guardrail"));
+document.getElementById("guardrailKpiCard")?.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" || e.key === " ") {
+    e.preventDefault();
+    toggleDashboardPanel("guardrail");
+  }
+});
+
+document.querySelectorAll(".breakdown-close-btn").forEach((btn) => {
+  btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    activeDashboardPanel = null;
+    renderBreakdownPanels();
+  });
+});
 
 // --- Google Drive Photo Upload ---
 async function uploadPhotoToGoogleDrive(file, productName) {
@@ -579,6 +801,7 @@ async function fetchSheetData() {
     });
 
   await fetchLookupDataIfNeeded();
+  await fetchNutrientAndGuardrailBreakdowns();
 
   setStatus(`Synced (${foods.length} items) • ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`);
   renderApp();
@@ -879,10 +1102,10 @@ function compareFoods(a, b, field, dir) {
 // --- Rendering ---
 function scoreBadgeClass(score) {
   const n = Number(score);
-  if (!Number.isFinite(n) || n < 50) return "badge-low";   // Below 50: Red
-  if (n < 70) return "badge-mid";                          // 50 to <70: Orange
-  if (n < 90) return "badge-blue";                         // 70 to <90: Blue
-  return "badge-green";                                    // 90+: Green
+  if (!Number.isFinite(n) || n < 50) return "badge-low";
+  if (n < 70) return "badge-mid";
+  if (n < 90) return "badge-blue";
+  return "badge-green";
 }
 
 function kpiTierClass(value) {
@@ -991,6 +1214,8 @@ function renderApp() {
     String(foods.length),
     null
   );
+
+  renderBreakdownPanels();
 
   const isHealthMode = topMetric === "healthScore";
   const top = [...foods]

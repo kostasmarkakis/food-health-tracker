@@ -101,11 +101,88 @@ h2 { font-size: 1.05rem; margin-bottom: 0; }
   color: var(--accent);
 }
 
-.kpi-value.tier-green { color: #34d399; }   /* 90+ (or >= 5 for servings/day) */
-.kpi-value.tier-blue { color: #60a5fa; }    /* 70–89.9 */
-.kpi-value.tier-mid { color: #fbbf24; }     /* 50–69.9 */
-.kpi-value.tier-low { color: #f87171; }     /* Below 50 (or < 5 for servings/day) */
+.kpi-value.tier-green { color: #34d399; }
+.kpi-value.tier-blue { color: #60a5fa; }
+.kpi-value.tier-mid { color: #fbbf24; }
+.kpi-value.tier-low { color: #f87171; }
 .kpi-value.tier-muted { color: var(--muted); }
+
+.kpi-interactive {
+  cursor: pointer;
+  transition: transform 0.12s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+  border: 1px solid transparent;
+}
+
+.kpi-interactive:hover {
+  transform: translateY(-1px);
+  border-color: var(--surface-alt);
+}
+
+.kpi-interactive.is-active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.35);
+}
+
+.kpi-subhint {
+  display: block;
+  margin-top: 6px;
+  font-size: 0.7rem;
+  color: var(--muted);
+}
+
+.breakdown-panel {
+  max-width: 960px;
+  margin-top: 12px;
+}
+
+.breakdown-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.breakdown-item {
+  background: var(--bg);
+  border-radius: 10px;
+  padding: 11px 12px;
+  border-left: 4px solid var(--surface-alt);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+
+.breakdown-title {
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.breakdown-sub {
+  font-size: 0.74rem;
+  color: var(--muted);
+  margin-top: 3px;
+}
+
+.breakdown-metric {
+  font-size: 0.95rem;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+/* Custom 5-band palette: <50 purple | 50-75 red | 75-99 orange | 100-110 blue | 110+ green */
+.band-purple { color: #c084fc; border-left-color: #a855f7 !important; }
+.band-red    { color: #f87171; border-left-color: #ef4444 !important; }
+.band-orange { color: #fb923c; border-left-color: #f97316 !important; }
+.band-blue   { color: #60a5fa; border-left-color: #3b82f6 !important; }
+.band-green  { color: #4ade80; border-left-color: #22c55e !important; }
+
+.badge.band-purple { background: rgba(168, 85, 247, 0.2); }
+.badge.band-red    { background: rgba(239, 68, 68, 0.2); }
+.badge.band-orange { background: rgba(249, 115, 22, 0.2); }
+.badge.band-blue   { background: rgba(59, 130, 246, 0.2); }
+.badge.band-green  { background: rgba(34, 197, 94, 0.2); }
 
 label {
   display: block;
@@ -649,6 +726,12 @@ input, select {
 
   .options-sidebar {
     position: static;
+  }
+}
+
+@media (max-width: 760px) {
+  .breakdown-grid {
+    grid-template-columns: 1fr;
   }
 }
 

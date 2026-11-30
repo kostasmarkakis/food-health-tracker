@@ -67,13 +67,15 @@
         <span class="kpi-label">Food Quality Score</span>
         <strong id="foodQualityScore" class="kpi-value">—</strong>
       </div>
-      <div class="card kpi">
+      <div class="card kpi kpi-interactive" id="nutrientKpiCard" role="button" tabindex="0" aria-expanded="false" aria-controls="coverageRatioPanel">
         <span class="kpi-label">Nutrient Completeness</span>
         <strong id="nutrientCompletenessScore" class="kpi-value">—</strong>
+        <span class="kpi-subhint">Click for Coverage Ratio ▾</span>
       </div>
-      <div class="card kpi">
+      <div class="card kpi kpi-interactive" id="guardrailKpiCard" role="button" tabindex="0" aria-expanded="false" aria-controls="guardrailAdherencePanel">
         <span class="kpi-label">Guardrail Score</span>
         <strong id="guardrailScore" class="kpi-value">—</strong>
+        <span class="kpi-subhint">Click for Adherence Scores ▾</span>
       </div>
       <div class="card kpi">
         <span class="kpi-label">Servings / day</span>
@@ -84,6 +86,30 @@
         <strong id="totalItems" class="kpi-value">0</strong>
       </div>
     </div>
+
+    <!-- Expandable Coverage Ratio Breakdown (from Nutrients sheet) -->
+    <section id="coverageRatioPanel" class="card breakdown-panel hidden" aria-label="Nutrient Coverage Ratio">
+      <div class="card-header">
+        <div>
+          <h2>Coverage Ratio Breakdown (Nutrients)</h2>
+          <p class="hint" style="margin-bottom:0;">Weekly intake vs. target (Weekly Total ÷ Weekly Target)</p>
+        </div>
+        <button type="button" class="btn btn-ghost breakdown-close-btn" data-close-panel="coverageRatioPanel">✕</button>
+      </div>
+      <div id="coverageRatioList" class="breakdown-grid"></div>
+    </section>
+
+    <!-- Expandable Guardrail Adherence Breakdown (from Guardrails sheet) -->
+    <section id="guardrailAdherencePanel" class="card breakdown-panel hidden" aria-label="Guardrail Adherence Score">
+      <div class="card-header">
+        <div>
+          <h2>Guardrail Adherence Score (Guardrails)</h2>
+          <p class="hint" style="margin-bottom:0;">Adherence score (0–100) &amp; weekly intake vs. reference limit</p>
+        </div>
+        <button type="button" class="btn btn-ghost breakdown-close-btn" data-close-panel="guardrailAdherencePanel">✕</button>
+      </div>
+      <div id="guardrailAdherenceList" class="breakdown-grid"></div>
+    </section>
 
     <div class="card">
       <div class="card-header">
