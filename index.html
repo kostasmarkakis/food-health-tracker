@@ -1,4 +1,309 @@
-<!-- Add Food View -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+  <meta name="theme-color" content="#10b981" />
+  <title>Food Health Tracker</title>
+  <link rel="manifest" href="manifest.json" />
+  <link rel="stylesheet" href="style.css" />
+  <!-- Google Identity Services -->
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+  <!-- Barcode Scanner Library -->
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <h1>🥗 Food Health Tracker</h1>
+      <p id="syncStatus" class="subtitle">Not connected to Google Sheets</p>
+    </div>
+    <div class="auth-actions">
+      <button id="authBtn" class="btn btn-primary">Sign in with Google</button>
+      <button id="settingsToggleBtn" class="btn btn-ghost" title="Settings">⚙️</button>
+    </div>
+  </header>
+
+  <!-- Settings Drawer -->
+  <section id="settingsPanel" class="card hidden">
+    <h2>Connection Settings</h2>
+    <p class="hint">Stored locally in your browser only — never committed to GitHub.</p>
+    <label>
+      Google OAuth Client ID
+      <input type="text" id="clientIdInput" placeholder="123456789-xxxx.apps.googleusercontent.com" />
+    </label>
+    <label>
+      Google Spreadsheet ID
+      <input type="text" id="sheetIdInput" value="1X6ZyKBCrsx6eM8zWT15s_CDtFV4zZMlzCXpUoSsB54c" />
+    </label>
+    <label>
+      Main Sheet Tab Name
+      <input type="text" id="sheetNameInput" value="Overall" />
+    </label>
+    <label>
+      Google Drive Folder ID for Product Photos (Optional)
+      <input type="text" id="driveFolderInput" placeholder="Leave blank for My Drive root" />
+    </label>
+    <div class="row-actions">
+      <button id="saveSettingsBtn" class="btn btn-primary">Save &amp; Sync</button>
+    </div>
+  </section>
+
+  <!-- Navigation Tabs -->
+  <nav class="tabs">
+    <button class="tab active" data-tab="dashboard">Dashboard</button>
+    <button class="tab" data-tab="catalog">Foods (<span id="foodCount">0</span>)</button>
+    <button class="tab" data-tab="add">+ Add Food</button>
+  </nav>
+
+  <!-- Dashboard View -->
+  <main id="tab-dashboard" class="tab-content active">
+    <div class="kpi-grid">
+      <div class="card kpi">
+        <span class="kpi-label">Overall Health Score</span>
+        <strong id="overallHealthScore" class="kpi-value">—</strong>
+      </div>
+      <div class="card kpi">
+        <span class="kpi-label">Food Quality Score</span>
+        <strong id="foodQualityScore" class="kpi-value">—</strong>
+      </div>
+      <div class="card kpi">
+        <span class="kpi-label">Nutrient Completeness</span>
+        <strong id="nutrientCompletenessScore" class="kpi-value">—</strong>
+      </div>
+      <div class="card kpi">
+        <span class="kpi-label">Guardrail Score</span>
+        <strong id="guardrailScore" class="kpi-value">—</strong>
+      </div>
+      <div class="card kpi">
+        <span class="kpi-label">Servings / day</span>
+        <strong id="servingsPerDay" class="kpi-value">—</strong>
+      </div>
+      <div class="card kpi">
+        <span class="kpi-label">Tracked Foods</span>
+        <strong id="totalItems" class="kpi-value">0</strong>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <h2>Top Weekly Drivers</h2>
+        <div class="row-actions">
+          <select id="topMetricSelect" aria-label="Rank Top 10 by">
+            <option value="impact" selected>Dietary Impact</option>
+            <option value="healthScore">Health Score</option>
+          </select>
+          <button type="button" id="topSortDirBtn" class="btn btn-ghost" data-dir="desc" title="Toggle Top 10 sort direction">↓ Desc</button>
+          <button id="refreshBtn" class="btn btn-ghost">↻ Sync</button>
+        </div>
+      </div>
+      <div id="topFoodsList" class="list"></div>
+    </div>
+  </main>
+
+  <!-- Food Catalog View -->
+  <main id="tab-catalog" class="tab-content">
+    <div id="catalogLayout" class="catalog-split-layout">
+      <aside class="card options-sidebar">
+        <div class="options-header">
+          <h2>Options</h2>
+          <button type="button" id="resetFiltersBtn" class="btn btn-ghost">Reset</button>
+        </div>
+
+        <table class="options-table">
+          <tbody>
+            <tr>
+              <th>Search</th>
+              <td>
+                <input type="search" id="searchInput" placeholder="Search foods..." />
+              </td>
+            </tr>
+            <tr>
+              <th>Sort</th>
+              <td>
+                <div class="sort-controls">
+                  <span id="sortSummaryBadge" class="sort-summary"><strong>Health Score ↓</strong></span>
+                  <button type="button" id="sortDirBtn" class="btn btn-ghost" data-dir="desc" title="Toggle sort direction">↓ Desc</button>
+                </div>
+              </td>
+            </tr>
+            <tr class="filter-row" data-filter-col="nutri">
+              <th>
+                <div class="filter-label-row">
+                  <span>Nutri</span>
+                  <span class="filter-badge hidden" id="badgeNutri">Filtered</span>
+                </div>
+              </th>
+              <td>
+                <select id="filterNutri">
+                  <option value="ALL" selected>All (A–E)</option>
+                  <option value="A">A</option>
+                  <option value="B">B</option>
+                  <option value="C">C</option>
+                  <option value="D">D</option>
+                  <option value="E">E</option>
+                </select>
+              </td>
+            </tr>
+            <tr class="filter-row" data-filter-col="yuka">
+              <th>
+                <div class="filter-label-row">
+                  <span>Yuka</span>
+                  <span class="filter-badge hidden" id="badgeYuka">Filtered</span>
+                </div>
+              </th>
+              <td>
+                <div class="op-val-group">
+                  <select id="opYuka">
+                    <option value="any" selected>Any</option>
+                    <option value="gte">&gt;=</option>
+                    <option value="lte">&lt;=</option>
+                  </select>
+                  <input type="number" id="valYuka" step="any" placeholder="0–100" />
+                </div>
+              </td>
+            </tr>
+            <tr class="filter-row" data-filter-col="off">
+              <th>
+                <div class="filter-label-row">
+                  <span>Open Food Facts</span>
+                  <span class="filter-badge hidden" id="badgeOff">Filtered</span>
+                </div>
+              </th>
+              <td>
+                <div class="op-val-group">
+                  <select id="opOff">
+                    <option value="any" selected>Any</option>
+                    <option value="gte">&gt;=</option>
+                    <option value="lte">&lt;=</option>
+                  </select>
+                  <input type="number" id="valOff" step="any" placeholder="0–100" />
+                </div>
+              </td>
+            </tr>
+            <tr class="filter-row" data-filter-col="epi">
+              <th>
+                <div class="filter-label-row">
+                  <span>Epi Score</span>
+                  <span class="filter-badge hidden" id="badgeEpi">Filtered</span>
+                </div>
+              </th>
+              <td>
+                <div class="op-val-group">
+                  <select id="opEpi">
+                    <option value="any" selected>Any</option>
+                    <option value="gte">&gt;=</option>
+                    <option value="lte">&lt;=</option>
+                  </select>
+                  <input type="number" id="valEpi" step="any" placeholder="0–100" />
+                </div>
+              </td>
+            </tr>
+            <tr class="filter-row" data-filter-col="healthScore">
+              <th>
+                <div class="filter-label-row">
+                  <span>Health Score</span>
+                  <span class="filter-badge hidden" id="badgeHealth">Filtered</span>
+                </div>
+              </th>
+              <td>
+                <div class="op-val-group">
+                  <select id="opHealth">
+                    <option value="any" selected>Any</option>
+                    <option value="gte">&gt;=</option>
+                    <option value="lte">&lt;=</option>
+                  </select>
+                  <input type="number" id="valHealth" step="any" placeholder="0–100" />
+                </div>
+              </td>
+            </tr>
+            <tr class="filter-row" data-filter-col="impact">
+              <th>
+                <div class="filter-label-row">
+                  <span>Dietary Impact</span>
+                  <span class="filter-badge hidden" id="badgeImpact">Filtered</span>
+                </div>
+              </th>
+              <td>
+                <div class="op-val-group">
+                  <select id="opImpact">
+                    <option value="any" selected>Any</option>
+                    <option value="gte">&gt;=</option>
+                    <option value="lte">&lt;=</option>
+                  </select>
+                  <input type="number" id="valImpact" step="any" placeholder="Score" />
+                </div>
+              </td>
+            </tr>
+            <tr>
+              <th>Columns</th>
+              <td>
+                <div class="column-toggles" id="columnToggles">
+                  <label class="col-chip"><input type="checkbox" data-col="nutri" checked /> Nutri</label>
+                  <label class="col-chip"><input type="checkbox" data-col="yuka" checked /> Yuka</label>
+                  <label class="col-chip"><input type="checkbox" data-col="off" checked /> OFF</label>
+                  <label class="col-chip"><input type="checkbox" data-col="epi" checked /> Epi</label>
+                  <label class="col-chip"><input type="checkbox" data-col="healthScore" checked /> Health</label>
+                  <label class="col-chip"><input type="checkbox" data-col="impact" checked /> Impact</label>
+                </div>
+                <div class="column-group-row">
+                  <label class="col-chip col-chip-group"><input type="checkbox" id="toggleNutrientsGroup" /> Nutrients</label>
+                  <label class="col-chip col-chip-group"><input type="checkbox" id="toggleEnergyGroup" /> Energy</label>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </aside>
+
+      <section class="card food-list-panel">
+        <div class="food-list-header">
+          <h2>Food List</h2>
+          <span id="filteredCount" class="hint">Showing 0 foods</span>
+        </div>
+        <p class="hint">Click a product name to open its details on the right. Click a column header to sort.</p>
+
+        <div id="topScrollBar" class="top-scroll-bar hidden" title="Scroll table horizontally">
+          <div id="topScrollInner" class="top-scroll-inner"></div>
+        </div>
+
+        <div id="foodList" class="table-wrap"></div>
+      </section>
+
+      <aside id="productDetailPanel" class="card detail-panel hidden">
+        <div class="detail-header">
+          <div>
+            <h2 id="detailProductName">Product Name</h2>
+            <p id="detailSubMeta" class="hint" style="margin-bottom:0;"></p>
+          </div>
+          <button type="button" id="closeDetailBtn" class="btn btn-ghost" title="Close details">✕</button>
+        </div>
+
+        <div class="detail-photo-box">
+          <img id="detailPhotoImg" class="detail-photo hidden" alt="Product photo" />
+          <div id="detailPhotoPlaceholder" class="detail-photo-placeholder">No photo yet</div>
+        </div>
+
+        <div class="detail-upload-controls">
+          <label class="btn btn-secondary detail-file-btn">
+            📤 Upload to Google Drive
+            <input type="file" id="detailPhotoFileInput" accept="image/*" class="hidden" />
+          </label>
+          <button type="button" id="removePhotoBtn" class="btn btn-ghost">Remove</button>
+        </div>
+
+        <div class="detail-url-row">
+          <input type="url" id="detailPhotoUrlInput" placeholder="Paste Google Drive share link or image URL..." />
+          <button type="button" id="savePhotoUrlBtn" class="btn btn-primary">Save</button>
+        </div>
+        <p id="detailPhotoStatus" class="hint"></p>
+
+        <div id="detailInfoTableWrap" class="detail-info-wrap"></div>
+      </aside>
+    </div>
+  </main>
+
+  <!-- Add Food View -->
   <main id="tab-add" class="tab-content">
     <div class="card">
       <h2>Add Product to Google Sheet</h2>
@@ -141,3 +446,7 @@
       </form>
     </div>
   </main>
+
+  <script src="app.js"></script>
+</body>
+</html>
