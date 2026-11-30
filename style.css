@@ -86,7 +86,17 @@ h2 { font-size: 1.05rem; margin-bottom: 0; }
 
 .kpi { text-align: center; padding: 14px 8px; }
 .kpi-label { display: block; font-size: 0.72rem; color: var(--muted); margin-bottom: 6px; }
-.kpi-value { font-size: 1.35rem; color: var(--accent); }
+.kpi-value {
+  font-size: 1.35rem;
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.kpi-value.tier-green { color: #34d399; }   /* 90+ */
+.kpi-value.tier-blue { color: #60a5fa; }    /* 70–89.9 */
+.kpi-value.tier-mid { color: #fbbf24; }     /* 50–69.9 */
+.kpi-value.tier-low { color: #f87171; }     /* Below 50 */
+.kpi-value.tier-muted { color: var(--muted); }
 
 label {
   display: block;
@@ -153,9 +163,10 @@ input, select {
   font-size: 0.84rem;
   display: inline-block;
 }
-.badge-high { background: rgba(16, 185, 129, 0.2); color: #34d399; }
-.badge-mid { background: rgba(245, 158, 11, 0.2); color: #fbbf24; }
-.badge-low { background: rgba(239, 68, 68, 0.2); color: #f87171; }
+.badge-green { background: rgba(16, 185, 129, 0.2); color: #34d399; }
+.badge-blue { background: rgba(59, 130, 246, 0.22); color: #60a5fa; }
+.badge-mid { background: rgba(245, 158, 11, 0.22); color: #fbbf24; }
+.badge-low { background: rgba(239, 68, 68, 0.22); color: #f87171; }
 
 .preview-box {
   background: var(--bg);

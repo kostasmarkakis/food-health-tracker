@@ -826,9 +826,51 @@ function compareFoods(a, b, field, dir) {
 
 // --- Rendering ---
 function scoreBadgeClass(score) {
-  if (score >= 70) return "badge-high";
-  if (score >= 45) return "badge-mid";
-  return "badge-low";
+  const n = Number(score);
+  if (!Number.isFinite(n) || n < 50) return "badge-low";   // Below 50: Red
+  if (n < 70) return "badge-mid";                          // 50 to <70: Orange
+  if (n < 90) return "badge-blue";                         // 70 to <90: Blue
+  return "badge-green";                                    // 90+: Green
+}
+
+function servingsTierClass(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return "tier-muted";
+  return n < 5 ? "tier-low" : "tier-green";
+}
+
+function setKpiValue(id, value, formattedText, tierClass = null) {
+  const el = document.getElementById(id);
+  if (!el) return;
+
+  el.classList.remove("tier-green", "tier-blue", "tier-mid", "tier-low", "tier-muted");
+
+  if (value === null || value === undefined || !Number.isFinite(Number(value))) {
+    el.textContent = "—";
+    if (tierClass !== null) el.classList.add("tier-muted");
+    return;
+  }
+
+  el.textContent = formattedText;
+  if (tierClass) {
+    el.classList.add(tierClass);
+  }
+}
+
+function setKpiValue(id, value, formattedText) {
+  const el = document.getElementById(id);
+  if (!el) return;
+
+  el.classList.remove("tier-green", "tier-blue", "tier-mid", "tier-low", "tier-muted");
+
+  if (value === null || value === undefined || !Number.isFinite(Number(value))) {
+    el.textContent = "—";
+    el.classList.add("tier-muted");
+    return;
+  }
+
+  el.textContent = formattedText;
+  el.classList.add(kpiTierClass(value));
 }
 
 function formatMetricVal(val) {
@@ -864,30 +906,64 @@ function renderColumnCell(food, colKey, isSortedCol, isFilteredCol) {
 
 function renderApp() {
   setText("foodCount", foods.length);
-  setText("totalItems", foods.length);
 
   const indicators = computeDashboardIndicators(foods, lookupByName);
-  setText("overallHealthScore", indicators.overallHealthScore !== null ? indicators.overallHealthScore.toFixed(1) : "—");
-  setText("foodQualityScore", indicators.foodQualityScore !== null ? indicators.foodQualityScore.toFixed(1) : "—");
-  setText("nutrientCompletenessScore", indicators.nutrientCompleteness !== null ? indicators.nutrientCompleteness.toFixed(1) : "—");
-  setText("guardrailScore", indicators.guardrailScore !== null ? indicators.guardrailScore.toFixed(1) : "—");
-  setText("servingsPerDay", indicators.servingsPerDay !== null ? indicators.servingsPerDay.toFixed(1) : "—");
+
+  setKpiValue(
+    "overallHealthScore",
+    indicators.overallHealthScore,
+    indicators.overallHealthScore !== null ? indicators.overallHealthScore.toFixed(1) : "—",
+    kpiTierClass(indicators.overallHealthScore)
+  );
+  setKpiValue(
+    "foodQualityScore",
+    indicators.foodQualityScore,
+    indicators.foodQualityScore !== null ? indicators.foodQualityScore.toFixed(1) : "—",
+    kpiTierClass(indicators.foodQualityScore)
+  );
+  setKpiValue(
+    "nutrientCompletenessScore",
+    indicators.nutrientCompleteness,
+    indicators.nutrientCompleteness !== null ? indicators.nutrientCompleteness.toFixed(1) : "—",
+    kpiTierClass(indicators.nutrientCompleteness)
+  );
+  setKpiValue(
+    "guardrailScore",
+    indicators.guardrailScore,
+    indicators.guardrailScore !== null ? indicators.guardrailScore.toFixed(1) : "—",
+    kpiTierClass(indicators.guardrailScore)
+  );
+  setKpiValue(
+    "servingsPerDay",
+    indicators.servingsPerDay,
+    indicators.servingsPerDay !== null ? indicators.servingsPerDay.toFixed(1) : "—",
+    servingsTierClass(indicators.servingsPerDay)
+  );
+  setKpiValue(
+    "totalItems",
+    foods.length,
+    String(foods.length),
+    null
+  );
 
   const top = [...foods]
-    .sort((a, b) => (b.impact || b.weeklyGrams) - (a.impact || a.weeklyGrams))
-    .slice(0, 8);
+    .sort((a, b) => (b.weeklyGrams || Math.abs(b.impact)) - (a.weeklyGrams || Math.abs(a.impact)))
+    .slice(0, 10);
 
   const topListEl = document.getElementById("topFoodsList");
   if (topListEl) {
-    topListEl.innerHTML = top.map(f => `
-      <div class="food-item">
-        <div>
-          <strong>${escapeHtml(f.name)}</strong>
-          <div class="food-meta">Nutri ${f.nutri} • Yuka ${f.yuka} • OFF ${f.off} • Epi ${f.epi}${f.weeklyGrams ? ` • ${f.weeklyGrams}g/wk` : ""}</div>
+    topListEl.innerHTML = top.map((f) => {
+      const impactVal = Number(f.impact) || 0;
+      return `
+        <div class="food-item">
+          <div>
+            <strong>${escapeHtml(f.name)}</strong>
+            <div class="food-meta">Nutri ${f.nutri} • Yuka ${f.yuka} • OFF ${f.off} • Epi ${f.epi}${f.weeklyGrams ? ` • ${f.weeklyGrams}g/wk` : ""}</div>
+          </div>
+          <span class="badge ${scoreBadgeClass(impactVal)}" title="Dietary Impact">${impactVal.toFixed(1)}</span>
         </div>
-        <span class="badge ${scoreBadgeClass(f.healthScore)}">${f.healthScore.toFixed(1)}</span>
-      </div>
-    `).join("");
+      `;
+    }).join("");
   }
 
   renderCatalog();
