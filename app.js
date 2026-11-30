@@ -80,7 +80,10 @@ let selectedFoodName = null;
 let productPhotos = loadProductPhotos();
 let topMetric = localStorage.getItem(TOP_METRIC_STORAGE_KEY) || "impact";
 let topSortDir = localStorage.getItem(TOP_SORT_DIR_STORAGE_KEY) === "asc" ? "asc" : "desc";
-let activeDashboardPanel = null; // "coverage" | "guardrail" | null
+let openDashboardPanels = {
+  coverage: false,
+  guardrail: false
+};
 let sheetCoverageRatios = null;
 let sheetGuardrailAdherence = null;
 
@@ -571,24 +574,27 @@ function renderBreakdownPanels() {
 
   if (!covPanel || !grPanel) return;
 
-  covPanel.classList.toggle("hidden", activeDashboardPanel !== "coverage");
-  grPanel.classList.toggle("hidden", activeDashboardPanel !== "guardrail");
+  const showCoverage = Boolean(openDashboardPanels.coverage);
+  const showGuardrail = Boolean(openDashboardPanels.guardrail);
+
+  covPanel.classList.toggle("hidden", !showCoverage);
+  grPanel.classList.toggle("hidden", !showGuardrail);
 
   if (covCard) {
-    covCard.classList.toggle("is-active", activeDashboardPanel === "coverage");
-    covCard.setAttribute("aria-expanded", String(activeDashboardPanel === "coverage"));
+    covCard.classList.toggle("is-active", showCoverage);
+    covCard.setAttribute("aria-expanded", String(showCoverage));
   }
   if (grCard) {
-    grCard.classList.toggle("is-active", activeDashboardPanel === "guardrail");
-    grCard.setAttribute("aria-expanded", String(activeDashboardPanel === "guardrail"));
+    grCard.classList.toggle("is-active", showGuardrail);
+    grCard.setAttribute("aria-expanded", String(showGuardrail));
   }
 
-  if (!activeDashboardPanel) return;
+  if (!showCoverage && !showGuardrail) return;
 
   const { coverageItems, guardrailItems } = computeBreakdowns(foods, lookupByName);
 
   const covListEl = document.getElementById("coverageRatioList");
-  if (covListEl && activeDashboardPanel === "coverage") {
+  if (covListEl && showCoverage) {
     covListEl.innerHTML = coverageItems.map((item) => {
       const cls = getBandColorClass(item.ratio);
       return `
@@ -604,7 +610,7 @@ function renderBreakdownPanels() {
   }
 
   const grListEl = document.getElementById("guardrailAdherenceList");
-  if (grListEl && activeDashboardPanel === "guardrail") {
+  if (grListEl && showGuardrail) {
     grListEl.innerHTML = guardrailItems.map((item) => {
       const cls = getBandColorClass(item.adherence);
       return `
@@ -621,7 +627,8 @@ function renderBreakdownPanels() {
 }
 
 function toggleDashboardPanel(panelKey) {
-  activeDashboardPanel = activeDashboardPanel === panelKey ? null : panelKey;
+  if (!(panelKey in openDashboardPanels)) return;
+  openDashboardPanels[panelKey] = !openDashboardPanels[panelKey];
   renderBreakdownPanels();
 }
 
@@ -644,8 +651,11 @@ document.getElementById("guardrailKpiCard")?.addEventListener("keydown", (e) => 
 document.querySelectorAll(".breakdown-close-btn").forEach((btn) => {
   btn.addEventListener("click", (e) => {
     e.stopPropagation();
-    activeDashboardPanel = null;
-    renderBreakdownPanels();
+    const panelKey = btn.dataset.closePanel;
+    if (panelKey && panelKey in openDashboardPanels) {
+      openDashboardPanels[panelKey] = false;
+      renderBreakdownPanels();
+    }
   });
 });
 

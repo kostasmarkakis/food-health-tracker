@@ -70,12 +70,12 @@
       <div class="card kpi kpi-interactive" id="nutrientKpiCard" role="button" tabindex="0" aria-expanded="false" aria-controls="coverageRatioPanel">
         <span class="kpi-label">Nutrient Completeness</span>
         <strong id="nutrientCompletenessScore" class="kpi-value">—</strong>
-        <span class="kpi-subhint">Click for Coverage Ratio ▾</span>
+        <span class="kpi-subhint">Toggle Coverage Ratio ▾</span>
       </div>
       <div class="card kpi kpi-interactive" id="guardrailKpiCard" role="button" tabindex="0" aria-expanded="false" aria-controls="guardrailAdherencePanel">
         <span class="kpi-label">Guardrail Score</span>
         <strong id="guardrailScore" class="kpi-value">—</strong>
-        <span class="kpi-subhint">Click for Adherence Scores ▾</span>
+        <span class="kpi-subhint">Toggle Adherence Scores ▾</span>
       </div>
       <div class="card kpi">
         <span class="kpi-label">Servings / day</span>
@@ -94,7 +94,7 @@
           <h2>Coverage Ratio Breakdown (Nutrients)</h2>
           <p class="hint" style="margin-bottom:0;">Weekly intake vs. target (Weekly Total ÷ Weekly Target)</p>
         </div>
-        <button type="button" class="btn btn-ghost breakdown-close-btn" data-close-panel="coverageRatioPanel">✕</button>
+        <button type="button" class="btn btn-ghost breakdown-close-btn" data-close-panel="coverage" title="Hide Coverage Ratio">✕</button>
       </div>
       <div id="coverageRatioList" class="breakdown-grid"></div>
     </section>
@@ -106,7 +106,7 @@
           <h2>Guardrail Adherence Score (Guardrails)</h2>
           <p class="hint" style="margin-bottom:0;">Adherence score (0–100) &amp; weekly intake vs. reference limit</p>
         </div>
-        <button type="button" class="btn btn-ghost breakdown-close-btn" data-close-panel="guardrailAdherencePanel">✕</button>
+        <button type="button" class="btn btn-ghost breakdown-close-btn" data-close-panel="guardrail" title="Hide Guardrail Adherence">✕</button>
       </div>
       <div id="guardrailAdherenceList" class="breakdown-grid"></div>
     </section>
