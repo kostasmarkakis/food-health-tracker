@@ -1,6 +1,7 @@
 const SCOPES = "https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/drive";
 const NUTRI_MAP = { A: 100, B: 75, C: 50, D: 25, E: 0 };
 const NUTRI_RANK = { A: 5, B: 4, C: 3, D: 2, E: 1 };
+const MAX_PHOTO_BYTES = 200 * 1024; // 200 KB
 
 const CORE_COLUMNS = [
   { key: "nutri", label: "Nutri" },
@@ -180,6 +181,84 @@ function normalizeImageUrl(raw) {
     return `https://lh3.googleusercontent.com/d/${idMatch[1]}`;
   }
   return url;
+}
+
+// --- Image Downsizing (<= 200 KB) ---
+function loadImageElementFromFile(file) {
+  return new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(objectUrl);
+      resolve(img);
+    };
+    img.onerror = (err) => {
+      URL.revokeObjectURL(objectUrl);
+      reject(err || new Error("Could not decode image."));
+    };
+    img.src = objectUrl;
+  });
+}
+
+function canvasToJpegBlob(canvas, quality) {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(
+      (blob) => {
+        if (blob) resolve(blob);
+        else reject(new Error("Image compression failed."));
+      },
+      "image/jpeg",
+      quality
+    );
+  });
+}
+
+async function downsizeImageToMaxBytes(file, maxBytes = MAX_PHOTO_BYTES) {
+  if (file.size <= maxBytes && file.type === "image/jpeg") {
+    return file;
+  }
+
+  const img = await loadImageElementFromFile(file);
+  const origWidth = img.naturalWidth || img.width || 1200;
+  const origHeight = img.naturalHeight || img.height || 1200;
+
+  const canvas = document.createElement("canvas");
+  const ctx = canvas.getContext("2d");
+  if (!ctx) {
+    throw new Error("Canvas 2D context is unavailable.");
+  }
+
+  const dimensionSteps = [1600, 1280, 1024, 800, 640, 480];
+  const qualities = [0.85, 0.75, 0.65, 0.55, 0.45, 0.35, 0.25];
+
+  let bestBlob = null;
+
+  for (const maxDim of dimensionSteps) {
+    const scale = Math.min(1, maxDim / origWidth, maxDim / origHeight);
+    const targetW = Math.max(1, Math.round(origWidth * scale));
+    const targetH = Math.max(1, Math.round(origHeight * scale));
+
+    canvas.width = targetW;
+    canvas.height = targetH;
+    ctx.clearRect(0, 0, targetW, targetH);
+    ctx.drawImage(img, 0, 0, targetW, targetH);
+
+    for (const q of qualities) {
+      const blob = await canvasToJpegBlob(canvas, q);
+      if (!bestBlob || blob.size < bestBlob.size) {
+        bestBlob = blob;
+      }
+      if (blob.size <= maxBytes) {
+        return blob;
+      }
+    }
+  }
+
+  if (bestBlob && bestBlob.size <= maxBytes) {
+    return bestBlob;
+  }
+
+  throw new Error(`Could not compress "${file.name}" below ${Math.round(maxBytes / 1024)} KB.`);
 }
 
 // --- Top Scrollbar Sync ---
@@ -911,9 +990,10 @@ async function uploadPhotoToGoogleDrive(file, productName) {
     throw new Error("Sign in with Google to grant Drive access, then try again.");
   }
 
+  const compressedBlob = await downsizeImageToMaxBytes(file, MAX_PHOTO_BYTES);
   const folderId = await resolveDriveFolderId(false, true);
   const safeSlug = slugifyFoodName(productName) || "food";
-  const ext = (file.name.split(".").pop() || "jpg").toLowerCase().replace(/[^a-z0-9]/g, "") || "jpg";
+  const ext = "jpg";
 
   const existing = await fetchDrivePhotosForFood(productName, true);
   let nextNum = existing.length + 1;
@@ -924,12 +1004,14 @@ async function uploadPhotoToGoogleDrive(file, productName) {
     candidateName = `${safeSlug}-${nextNum}.${ext}`;
   }
 
+  const uploadFileObj = new File([compressedBlob], candidateName, { type: "image/jpeg" });
+
   const metadata = { name: candidateName };
   if (folderId) metadata.parents = [folderId];
 
   const form = new FormData();
   form.append("metadata", new Blob([JSON.stringify(metadata)], { type: "application/json" }));
-  form.append("file", file);
+  form.append("file", uploadFileObj);
 
   const uploadRes = await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id", {
     method: "POST",
@@ -953,7 +1035,10 @@ async function uploadPhotoToGoogleDrive(file, productName) {
   });
 
   Object.keys(driveGalleryCache).forEach(k => delete driveGalleryCache[k]);
-  return `https://lh3.googleusercontent.com/d/${fileId}`;
+  return {
+    url: `https://lh3.googleusercontent.com/d/${fileId}`,
+    sizeKb: Math.max(1, Math.round(compressedBlob.size / 1024))
+  };
 }
 
 // --- Google Sheets Read / Write ---
@@ -1389,13 +1474,13 @@ document.getElementById("detailPhotoFileInput")?.addEventListener("change", asyn
   if (!file || !selectedFoodName) return;
 
   const targetName = selectedFoodName;
-  setText("detailPhotoStatus", "Uploading to Google Drive...");
+  setText("detailPhotoStatus", "Downsizing (≤200 KB) and uploading to Google Drive...");
 
   try {
-    const directUrl = await uploadPhotoToGoogleDrive(file, targetName);
+    const { url: directUrl, sizeKb } = await uploadPhotoToGoogleDrive(file, targetName);
     productPhotos[normKey(targetName)] = directUrl;
     saveProductPhotos();
-    await renderDetailPanel("Uploaded to Google Drive and linked!");
+    await renderDetailPanel(`Uploaded (${sizeKb} KB) to Google Drive and linked!`);
     renderCatalog();
   } catch (err) {
     setText("detailPhotoStatus", err.message || "Could not upload to Google Drive.");
