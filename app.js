@@ -261,6 +261,80 @@ async function downsizeImageToMaxBytes(file, maxBytes = MAX_PHOTO_BYTES) {
   throw new Error(`Could not compress "${file.name}" below ${Math.round(maxBytes / 1024)} KB.`);
 }
 
+// --- Enlarged Photo Pop-Up Lightbox ---
+function syncPhotoLightboxView() {
+  const modal = document.getElementById("photoLightboxModal");
+  const imgEl = document.getElementById("photoLightboxImg");
+  const captionEl = document.getElementById("photoLightboxCaption");
+  const counterEl = document.getElementById("photoLightboxCounter");
+  const prevBtn = document.getElementById("lightboxPrevBtn");
+  const nextBtn = document.getElementById("lightboxNextBtn");
+
+  if (!modal || !imgEl || modal.classList.contains("hidden")) return;
+
+  if (!currentDetailPhotos.length) {
+    closePhotoLightbox();
+    return;
+  }
+
+  if (detailPhotoIndex < 0 || detailPhotoIndex >= currentDetailPhotos.length) {
+    detailPhotoIndex = 0;
+  }
+
+  const activePhoto = currentDetailPhotos[detailPhotoIndex];
+  const hasMultiple = currentDetailPhotos.length > 1;
+
+  imgEl.src = activePhoto.url;
+  imgEl.alt = activePhoto.name;
+  if (captionEl) captionEl.textContent = activePhoto.name;
+  if (counterEl) counterEl.textContent = `${detailPhotoIndex + 1} / ${currentDetailPhotos.length}`;
+
+  prevBtn?.classList.toggle("hidden", !hasMultiple);
+  nextBtn?.classList.toggle("hidden", !hasMultiple);
+}
+
+function openPhotoLightbox(startIndex = detailPhotoIndex) {
+  if (!currentDetailPhotos.length) return;
+  detailPhotoIndex = Math.max(0, Math.min(startIndex, currentDetailPhotos.length - 1));
+  const modal = document.getElementById("photoLightboxModal");
+  if (!modal) return;
+  modal.classList.remove("hidden");
+  syncPhotoLightboxView();
+}
+
+function closePhotoLightbox() {
+  const modal = document.getElementById("photoLightboxModal");
+  const imgEl = document.getElementById("photoLightboxImg");
+  if (modal) modal.classList.add("hidden");
+  if (imgEl) imgEl.src = "";
+}
+
+function stepPhotoLightbox(delta) {
+  if (currentDetailPhotos.length <= 1) return;
+  detailPhotoIndex = (detailPhotoIndex + delta + currentDetailPhotos.length) % currentDetailPhotos.length;
+  syncPhotoLightboxView();
+  renderDetailPanel();
+}
+
+document.getElementById("closeLightboxBtn")?.addEventListener("click", closePhotoLightbox);
+
+document.getElementById("photoLightboxModal")?.addEventListener("click", (e) => {
+  if (e.target.id === "photoLightboxModal") {
+    closePhotoLightbox();
+  }
+});
+
+document.getElementById("lightboxPrevBtn")?.addEventListener("click", () => stepPhotoLightbox(-1));
+document.getElementById("lightboxNextBtn")?.addEventListener("click", () => stepPhotoLightbox(1));
+
+document.addEventListener("keydown", (e) => {
+  const modal = document.getElementById("photoLightboxModal");
+  if (!modal || modal.classList.contains("hidden")) return;
+  if (e.key === "Escape") closePhotoLightbox();
+  else if (e.key === "ArrowLeft") stepPhotoLightbox(-1);
+  else if (e.key === "ArrowRight") stepPhotoLightbox(1);
+});
+
 // --- Top Scrollbar Sync ---
 function syncTopScrollBar() {
   const wrap = document.getElementById("foodList");
@@ -1230,6 +1304,7 @@ function closeProductDetail() {
   selectedFoodName = null;
   detailPhotoIndex = 0;
   currentDetailPhotos = [];
+  closePhotoLightbox();
   document.getElementById("productDetailPanel")?.classList.add("hidden");
   document.getElementById("catalogLayout")?.classList.remove("has-detail");
   renderCatalog();
@@ -1304,7 +1379,7 @@ async function renderDetailPanel(statusMessage = "") {
       galleryEl.innerHTML = `
         <div class="detail-carousel-stage">
           ${hasMultiple ? `<button type="button" id="prevPhotoBtn" class="detail-nav-btn detail-nav-prev" title="Previous photo">‹</button>` : ""}
-          <img src="${escapeHtml(activePhoto.url)}" alt="${escapeHtml(activePhoto.name)}" class="detail-photo-main" />
+          <img src="${escapeHtml(activePhoto.url)}" alt="${escapeHtml(activePhoto.name)}" class="detail-photo-main" title="Double-click to enlarge" />
           ${hasMultiple ? `<button type="button" id="nextPhotoBtn" class="detail-nav-btn detail-nav-next" title="Next photo">›</button>` : ""}
         </div>
         <div class="detail-carousel-bar">
@@ -1326,6 +1401,10 @@ async function renderDetailPanel(statusMessage = "") {
         renderDetailPanel();
       });
 
+      galleryEl.querySelector(".detail-photo-main")?.addEventListener("dblclick", () => {
+        openPhotoLightbox(detailPhotoIndex);
+      });
+
       galleryEl.querySelectorAll(".detail-mini-thumb-btn").forEach((btn) => {
         btn.addEventListener("click", () => {
           detailPhotoIndex = Number(btn.dataset.photoIdx) || 0;
@@ -1339,6 +1418,8 @@ async function renderDetailPanel(statusMessage = "") {
       placeholderEl.classList.remove("hidden");
     }
   }
+
+  syncPhotoLightboxView();
 
   const lookup = lookupByName[normKey(food.name)] || {};
   const infoRows = [
