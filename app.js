@@ -77,6 +77,7 @@ let html5QrCode = null;
 let currentSortField = "healthScore";
 let isSyncingScroll = false;
 let selectedFoodName = null;
+let detailPhotoIndex = 0;
 let productPhotos = loadProductPhotos();
 let topMetric = localStorage.getItem(TOP_METRIC_STORAGE_KEY) || "impact";
 let topSortDir = localStorage.getItem(TOP_SORT_DIR_STORAGE_KEY) === "asc" ? "asc" : "desc";
@@ -764,9 +765,18 @@ async function uploadPhotoToGoogleDrive(file, productName) {
 
   const folderId = await resolveDriveFolderId();
   const safeSlug = slugifyFoodName(productName) || "food";
-  const ext = (file.name.split(".").pop() || "jpg").toLowerCase();
+  const ext = (file.name.split(".").pop() || "jpg").toLowerCase().replace(/[^a-z0-9]/g, "") || "jpg";
 
-  const metadata = { name: `${safeSlug}-${Date.now()}.${ext}` };
+  const existing = await fetchDrivePhotosForFood(productName, true);
+  let nextNum = existing.length + 1;
+  const usedNames = new Set(existing.map(item => String(item.name || "").toLowerCase()));
+  let candidateName = `${safeSlug}-${nextNum}.${ext}`;
+  while (usedNames.has(candidateName.toLowerCase())) {
+    nextNum += 1;
+    candidateName = `${safeSlug}-${nextNum}.${ext}`;
+  }
+
+  const metadata = { name: candidateName };
   if (folderId) metadata.parents = [folderId];
 
   const form = new FormData();
@@ -975,6 +985,9 @@ async function appendFoodRow(item) {
 
 // --- Product Detail Panel (Right Hand Side) ---
 function openProductDetail(foodName) {
+  if (selectedFoodName !== foodName) {
+    detailPhotoIndex = 0;
+  }
   selectedFoodName = foodName;
   renderDetailPanel();
   renderCatalog();
@@ -982,6 +995,7 @@ function openProductDetail(foodName) {
 
 function closeProductDetail() {
   selectedFoodName = null;
+  detailPhotoIndex = 0;
   document.getElementById("productDetailPanel")?.classList.add("hidden");
   document.getElementById("catalogLayout")?.classList.remove("has-detail");
   renderCatalog();
@@ -1032,15 +1046,53 @@ async function renderDetailPanel() {
 
   if (galleryEl && placeholderEl) {
     if (photos.length > 0) {
-      galleryEl.innerHTML = photos.map((p) => `
-        <div class="detail-gallery-card">
-          <img src="${escapeHtml(p.url)}" alt="${escapeHtml(p.name)}" class="detail-photo-thumb" />
-          <span class="detail-photo-caption" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</span>
+      if (detailPhotoIndex < 0 || detailPhotoIndex >= photos.length) {
+        detailPhotoIndex = 0;
+      }
+      const activePhoto = photos[detailPhotoIndex];
+      const hasMultiple = photos.length > 1;
+
+      const thumbsHtml = hasMultiple
+        ? `<div class="detail-thumb-strip">${photos.map((p, idx) => `
+            <button type="button" class="detail-mini-thumb-btn ${idx === detailPhotoIndex ? "active" : ""}" data-photo-idx="${idx}" title="${escapeHtml(p.name)}">
+              <img src="${escapeHtml(p.url)}" alt="${escapeHtml(p.name)}" />
+            </button>
+          `).join("")}</div>`
+        : "";
+
+      galleryEl.innerHTML = `
+        <div class="detail-carousel-stage">
+          ${hasMultiple ? `<button type="button" id="prevPhotoBtn" class="detail-nav-btn detail-nav-prev" title="Previous photo">‹</button>` : ""}
+          <img src="${escapeHtml(activePhoto.url)}" alt="${escapeHtml(activePhoto.name)}" class="detail-photo-main" />
+          ${hasMultiple ? `<button type="button" id="nextPhotoBtn" class="detail-nav-btn detail-nav-next" title="Next photo">›</button>` : ""}
         </div>
-      `).join("");
+        <div class="detail-carousel-bar">
+          <span class="detail-photo-caption" title="${escapeHtml(activePhoto.name)}">${escapeHtml(activePhoto.name)}</span>
+          <span class="detail-photo-counter">${detailPhotoIndex + 1} / ${photos.length}</span>
+        </div>
+        ${thumbsHtml}
+      `;
       galleryEl.classList.remove("hidden");
       placeholderEl.classList.add("hidden");
+
+      document.getElementById("prevPhotoBtn")?.addEventListener("click", () => {
+        detailPhotoIndex = (detailPhotoIndex - 1 + photos.length) % photos.length;
+        renderDetailPanel();
+      });
+
+      document.getElementById("nextPhotoBtn")?.addEventListener("click", () => {
+        detailPhotoIndex = (detailPhotoIndex + 1) % photos.length;
+        renderDetailPanel();
+      });
+
+      galleryEl.querySelectorAll(".detail-mini-thumb-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          detailPhotoIndex = Number(btn.dataset.photoIdx) || 0;
+          renderDetailPanel();
+        });
+      });
     } else {
+      detailPhotoIndex = 0;
       galleryEl.innerHTML = "";
       galleryEl.classList.add("hidden");
       placeholderEl.classList.remove("hidden");
