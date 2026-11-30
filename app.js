@@ -833,6 +833,15 @@ function scoreBadgeClass(score) {
   return "badge-green";                                    // 90+: Green
 }
 
+function kpiTierClass(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return "tier-muted";
+  if (n < 50) return "tier-low";
+  if (n < 70) return "tier-mid";
+  if (n < 90) return "tier-blue";
+  return "tier-green";
+}
+
 function servingsTierClass(value) {
   const n = Number(value);
   if (!Number.isFinite(n)) return "tier-muted";
@@ -855,22 +864,6 @@ function setKpiValue(id, value, formattedText, tierClass = null) {
   if (tierClass) {
     el.classList.add(tierClass);
   }
-}
-
-function setKpiValue(id, value, formattedText) {
-  const el = document.getElementById(id);
-  if (!el) return;
-
-  el.classList.remove("tier-green", "tier-blue", "tier-mid", "tier-low", "tier-muted");
-
-  if (value === null || value === undefined || !Number.isFinite(Number(value))) {
-    el.textContent = "—";
-    el.classList.add("tier-muted");
-    return;
-  }
-
-  el.textContent = formattedText;
-  el.classList.add(kpiTierClass(value));
 }
 
 function formatMetricVal(val) {
