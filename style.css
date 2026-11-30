@@ -168,13 +168,6 @@ input, select {
   color: #fbbf24;
 }
 
-@media (max-width: 640px) {
-  .grid-2,
-  .grid-3 {
-    grid-template-columns: 1fr;
-  }
-}
-
 .btn {
   border: none;
   border-radius: 10px;
@@ -230,7 +223,7 @@ input, select {
   justify-content: space-between;
 }
 
-.scanner-box { margin-bottom: 14px; }
+.scanner-box { margin: 12px 0 14px; }
 #reader { width: 100%; margin-top: 10px; border-radius: 10px; overflow: hidden; }
 
 .catalog-split-layout {
@@ -656,5 +649,12 @@ input, select {
 
   .options-sidebar {
     position: static;
+  }
+}
+
+@media (max-width: 640px) {
+  .grid-2,
+  .grid-3 {
+    grid-template-columns: 1fr;
   }
 }
