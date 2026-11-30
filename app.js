@@ -328,22 +328,50 @@ document.getElementById("settingsToggleBtn")?.addEventListener("click", () => {
   document.getElementById("settingsPanel")?.classList.toggle("hidden");
 });
 
-document.getElementById("saveSettingsBtn")?.addEventListener("click", () => {
-  localStorage.setItem("fht_client_id", document.getElementById("clientIdInput").value.trim());
-  localStorage.setItem("fht_sheet_id", document.getElementById("sheetIdInput").value.trim());
-  localStorage.setItem("fht_sheet_name", document.getElementById("sheetNameInput").value.trim() || "Overall");
-  localStorage.setItem("fht_drive_folder_id", document.getElementById("driveFolderInput").value.trim());
+document.getElementById("saveSettingsBtn")?.addEventListener("click", async () => {
+  const prevSettings = getSettings();
+  const prevFolderPath = String(prevSettings.driveFolderId || "").trim();
+  const prevResolvedFolderId = resolvedDriveFolderId;
+
+  const nextClientId = document.getElementById("clientIdInput").value.trim();
+  const nextSheetId = document.getElementById("sheetIdInput").value.trim();
+  const nextSheetName = document.getElementById("sheetNameInput").value.trim() || "Overall";
+  const nextFolderPath = document.getElementById("driveFolderInput").value.trim();
+
+  localStorage.setItem("fht_client_id", nextClientId);
+  localStorage.setItem("fht_sheet_id", nextSheetId);
+  localStorage.setItem("fht_sheet_name", nextSheetName);
+  localStorage.setItem("fht_drive_folder_id", nextFolderPath);
+
   resolvedDriveFolderId = "";
   resolvedDriveFolderSource = "";
   Object.keys(driveGalleryCache).forEach(k => delete driveGalleryCache[k]);
   document.getElementById("settingsPanel")?.classList.add("hidden");
 
-  if (accessToken) {
-    lookupLoaded = false;
-    fetchSheetData();
-  } else {
+  if (!accessToken) {
     initGoogleAuth();
     requestToken();
+    return;
+  }
+
+  const pathChanged = prevFolderPath !== nextFolderPath;
+  if (pathChanged) {
+    try {
+      setStatus("Resolving new photo folder path...");
+      const sourceId = prevResolvedFolderId || (prevFolderPath ? await resolvePathFromRoot(prevFolderPath, false) : "");
+      const targetId = await resolveDriveFolderId(true, Boolean(nextFolderPath));
+      if (targetId && sourceId !== targetId) {
+        setStatus("Copying existing pictures to new folder...");
+        const copied = await copyDriveFolderPhotos(sourceId, targetId);
+        setStatus(`Copied ${copied} picture(s) to ${nextFolderPath || "Drive root"}`);
+      }
+    } catch (_) {}
+  }
+
+  lookupLoaded = false;
+  await fetchSheetData();
+  if (selectedFoodName) {
+    await renderDetailPanel();
   }
 });
 
@@ -678,8 +706,61 @@ document.querySelectorAll(".breakdown-close-btn").forEach((btn) => {
   });
 });
 
-// --- Google Drive Folder Resolution, Photo Search & Upload ---
-async function resolveDriveFolderId(forceRefresh = false) {
+// --- Google Drive Root Path Resolution, Photo Search, Copy & Upload ---
+async function findOrCreateChildFolder(folderName, parentId = "root", createIfMissing = false) {
+  const escapedName = String(folderName).replace(/'/g, "\\'");
+  const q = encodeURIComponent(
+    `mimeType = 'application/vnd.google-apps.folder' and name = '${escapedName}' and '${parentId}' in parents and trashed = false`
+  );
+
+  const res = await fetch(
+    `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)&pageSize=10`,
+    { headers: { Authorization: `Bearer ${accessToken}` } }
+  );
+  const data = await res.json();
+  const match = Array.isArray(data.files) ? data.files[0] : null;
+  if (match?.id) return match.id;
+
+  if (!createIfMissing) return "";
+
+  const createRes = await fetch("https://www.googleapis.com/drive/v3/files?fields=id", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      name: folderName,
+      mimeType: "application/vnd.google-apps.folder",
+      parents: [parentId]
+    })
+  });
+  const created = await createRes.json();
+  return created?.id || "";
+}
+
+async function resolvePathFromRoot(pathInput, createIfMissing = false) {
+  const segments = String(pathInput || "")
+    .split("/")
+    .map(s => s.trim())
+    .filter(Boolean);
+
+  if (!segments.length) return "";
+  if (segments.length === 1 && looksLikeDriveId(segments[0])) {
+    return segments[0];
+  }
+  if (!accessToken) return "";
+
+  let currentParentId = "root";
+  for (const segment of segments) {
+    const nextId = await findOrCreateChildFolder(segment, currentParentId, createIfMissing);
+    if (!nextId) return "";
+    currentParentId = nextId;
+  }
+  return currentParentId;
+}
+
+async function resolveDriveFolderId(forceRefresh = false, createIfMissing = false) {
   const { driveFolderId: rawInput } = getSettings();
   const input = String(rawInput || "").trim();
   if (!input) {
@@ -688,42 +769,73 @@ async function resolveDriveFolderId(forceRefresh = false) {
     return "";
   }
 
-  if (!forceRefresh && resolvedDriveFolderSource === input && resolvedDriveFolderId) {
+  if (!forceRefresh && !createIfMissing && resolvedDriveFolderSource === input && resolvedDriveFolderId) {
     return resolvedDriveFolderId;
   }
 
-  if (looksLikeDriveId(input)) {
-    resolvedDriveFolderId = input;
+  const folderId = await resolvePathFromRoot(input, createIfMissing);
+  if (folderId) {
+    resolvedDriveFolderId = folderId;
     resolvedDriveFolderSource = input;
-    return input;
   }
+  return folderId;
+}
 
-  if (!accessToken) return "";
+async function copyDriveFolderPhotos(sourceFolderId, targetFolderId) {
+  if (!accessToken || !targetFolderId) return 0;
 
-  const escapedName = input.replace(/'/g, "\\'");
+  const parentClause = sourceFolderId ? `'${sourceFolderId}' in parents and ` : "'root' in parents and ";
   const q = encodeURIComponent(
-    `mimeType = 'application/vnd.google-apps.folder' and name = '${escapedName}' and trashed = false`
+    `${parentClause}mimeType contains 'image/' and trashed = false`
   );
   const res = await fetch(
-    `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)&pageSize=10`,
+    `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)&pageSize=100`,
     { headers: { Authorization: `Bearer ${accessToken}` } }
   );
   const data = await res.json();
-  const match = Array.isArray(data.files) ? data.files[0] : null;
-  if (match?.id) {
-    resolvedDriveFolderId = match.id;
-    resolvedDriveFolderSource = input;
-    return match.id;
+  const files = Array.isArray(data.files) ? data.files : [];
+
+  const targetRes = await fetch(
+    `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(`'${targetFolderId}' in parents and mimeType contains 'image/' and trashed = false`)}&fields=files(name)&pageSize=100`,
+    { headers: { Authorization: `Bearer ${accessToken}` } }
+  );
+  const targetData = await targetRes.json();
+  const existingNames = new Set(
+    (Array.isArray(targetData.files) ? targetData.files : []).map(f => String(f.name || "").toLowerCase())
+  );
+
+  let copiedCount = 0;
+  for (const file of files) {
+    if (existingNames.has(String(file.name || "").toLowerCase())) continue;
+    const copyRes = await fetch(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(file.id)}/copy?fields=id`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          name: file.name,
+          parents: [targetFolderId]
+        })
+      }
+    );
+    if (copyRes.ok) {
+      copiedCount += 1;
+      existingNames.add(String(file.name || "").toLowerCase());
+    }
   }
 
-  return "";
+  Object.keys(driveGalleryCache).forEach(k => delete driveGalleryCache[k]);
+  return copiedCount;
 }
 
 async function fetchDrivePhotosForFood(foodName, forceRefresh = false) {
   const slug = slugifyFoodName(foodName);
   if (!slug || !accessToken) return [];
 
-  const folderId = await resolveDriveFolderId(forceRefresh);
+  const folderId = await resolveDriveFolderId(forceRefresh, false);
   const cacheKey = `${folderId || "root"}::${slug}`;
   if (!forceRefresh && driveGalleryCache[cacheKey]) {
     return driveGalleryCache[cacheKey];
@@ -763,7 +875,7 @@ async function uploadPhotoToGoogleDrive(file, productName) {
     throw new Error("Sign in with Google to grant Drive access, then try again.");
   }
 
-  const folderId = await resolveDriveFolderId();
+  const folderId = await resolveDriveFolderId(false, true);
   const safeSlug = slugifyFoodName(productName) || "food";
   const ext = (file.name.split(".").pop() || "jpg").toLowerCase().replace(/[^a-z0-9]/g, "") || "jpg";
 
