@@ -1269,6 +1269,33 @@ async function stopScanner() {
   document.getElementById("stopScanBtn")?.classList.add("hidden");
 }
 
+function estimateYukaScoreFromOff(product) {
+  if (!product || typeof product !== "object") return null;
+
+  // 1. Nutrition component (0..100, 60% weight)
+  const grade = String(product.nutriscore_grade || "").toUpperCase();
+  let nutritionScore = NUTRI_MAP[grade];
+  if (nutritionScore === undefined && typeof product.nutriscore_score === "number") {
+    const clamped = Math.max(-15, Math.min(40, product.nutriscore_score));
+    nutritionScore = Math.round(((40 - clamped) / 55) * 100);
+  }
+  if (nutritionScore === undefined) nutritionScore = 50;
+
+  // 2. Additives component (0..100, 30% weight)
+  const additives = Array.isArray(product.additives_tags) ? product.additives_tags : [];
+  const additiveScore = Math.max(0, 100 - additives.length * 18);
+
+  // 3. Organic component (0..100, 10% weight)
+  const labels = Array.isArray(product.labels_tags)
+    ? product.labels_tags.map(l => String(l).toLowerCase())
+    : [];
+  const isOrganic = labels.some(l => l.includes("organic") || l.includes("bio"));
+  const organicScore = isOrganic ? 100 : 0;
+
+  const rawYuka = 0.6 * nutritionScore + 0.3 * additiveScore + 0.1 * organicScore;
+  return Math.max(0, Math.min(100, Math.round(rawYuka)));
+}
+
 async function lookupOpenFoodFacts(barcode) {
   const statusEl = document.getElementById("offStatus");
   try {
@@ -1280,15 +1307,28 @@ async function lookupOpenFoodFacts(barcode) {
     }
     const p = data.product;
     document.getElementById("fName").value = p.product_name || p.generic_name || "";
+
     if (p.nutriscore_grade && NUTRI_MAP[p.nutriscore_grade.toUpperCase()] !== undefined) {
       document.getElementById("fNutri").value = p.nutriscore_grade.toUpperCase();
     }
+
     const novaMap = { 1: 95, 2: 75, 3: 50, 4: 20 };
     if (p.nova_group && novaMap[p.nova_group]) {
       document.getElementById("fOff").value = novaMap[p.nova_group];
     }
+
+    const estYuka = estimateYukaScoreFromOff(p);
+    const yukaInput = document.getElementById("fYuka");
+    if (estYuka !== null && yukaInput) {
+      yukaInput.value = estYuka;
+    }
+
     updatePreview();
-    statusEl.textContent = `Loaded "${p.product_name || barcode}" from Open Food Facts! Add Yuka & Epi Score.`;
+    statusEl.textContent =
+      `Loaded "${p.product_name || barcode}" from Open Food Facts. ` +
+      (estYuka !== null
+        ? `Estimated Yuka score (${estYuka}) filled from OFF nutrition/additives/organic data — verify & add Epi Score.`
+        : "Add Yuka & Epi Score manually.");
   } catch (err) {
     statusEl.textContent = "Error querying Open Food Facts.";
   }
