@@ -48,6 +48,15 @@ h2 { font-size: 1.05rem; margin-bottom: 0; }
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.card-header select {
+  width: auto;
+  margin-top: 0;
+  padding: 6px 10px;
+  font-size: 0.82rem;
 }
 
 .tabs {
@@ -92,10 +101,10 @@ h2 { font-size: 1.05rem; margin-bottom: 0; }
   color: var(--accent);
 }
 
-.kpi-value.tier-green { color: #34d399; }   /* 90+ */
+.kpi-value.tier-green { color: #34d399; }   /* 90+ (or >= 5 for servings/day) */
 .kpi-value.tier-blue { color: #60a5fa; }    /* 70–89.9 */
 .kpi-value.tier-mid { color: #fbbf24; }     /* 50–69.9 */
-.kpi-value.tier-low { color: #f87171; }     /* Below 50 */
+.kpi-value.tier-low { color: #f87171; }     /* Below 50 (or < 5 for servings/day) */
 .kpi-value.tier-muted { color: var(--muted); }
 
 label {

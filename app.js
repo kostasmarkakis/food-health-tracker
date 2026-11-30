@@ -63,6 +63,8 @@ const COLS_STORAGE_KEY = "fht_visible_columns";
 const NUTRIENTS_GROUP_KEY = "fht_show_nutrients";
 const ENERGY_GROUP_KEY = "fht_show_energy";
 const PHOTOS_STORAGE_KEY = "fht_product_photos";
+const TOP_METRIC_STORAGE_KEY = "fht_top_metric";
+const TOP_SORT_DIR_STORAGE_KEY = "fht_top_sort_dir";
 
 let tokenClient = null;
 let accessToken = null;
@@ -75,6 +77,8 @@ let currentSortField = "healthScore";
 let isSyncingScroll = false;
 let selectedFoodName = null;
 let productPhotos = loadProductPhotos();
+let topMetric = localStorage.getItem(TOP_METRIC_STORAGE_KEY) || "impact";
+let topSortDir = localStorage.getItem(TOP_SORT_DIR_STORAGE_KEY) === "asc" ? "asc" : "desc";
 
 function setText(id, value) {
   const el = document.getElementById(id);
@@ -232,6 +236,30 @@ function syncColumnControls() {
   if (nutCb) nutCb.checked = isNutrientsGroupEnabled();
   if (engCb) engCb.checked = isEnergyGroupEnabled();
 }
+
+function syncTopMetricUI() {
+  const sel = document.getElementById("topMetricSelect");
+  if (sel) {
+    sel.value = topMetric === "healthScore" ? "healthScore" : "impact";
+  }
+  const dirBtn = document.getElementById("topSortDirBtn");
+  if (dirBtn) {
+    dirBtn.dataset.dir = topSortDir;
+    dirBtn.textContent = topSortDir === "asc" ? "↑ Asc" : "↓ Desc";
+  }
+}
+
+document.getElementById("topMetricSelect")?.addEventListener("change", (e) => {
+  topMetric = e.currentTarget.value === "healthScore" ? "healthScore" : "impact";
+  localStorage.setItem(TOP_METRIC_STORAGE_KEY, topMetric);
+  renderApp();
+});
+
+document.getElementById("topSortDirBtn")?.addEventListener("click", () => {
+  topSortDir = topSortDir === "desc" ? "asc" : "desc";
+  localStorage.setItem(TOP_SORT_DIR_STORAGE_KEY, topSortDir);
+  renderApp();
+});
 
 function loadSettingsUI() {
   const s = getSettings();
@@ -899,6 +927,7 @@ function renderColumnCell(food, colKey, isSortedCol, isFilteredCol) {
 
 function renderApp() {
   setText("foodCount", foods.length);
+  syncTopMetricUI();
 
   const indicators = computeDashboardIndicators(foods, lookupByName);
 
@@ -939,21 +968,30 @@ function renderApp() {
     null
   );
 
+  const isHealthMode = topMetric === "healthScore";
   const top = [...foods]
-    .sort((a, b) => (b.weeklyGrams || Math.abs(b.impact)) - (a.weeklyGrams || Math.abs(a.impact)))
+    .sort((a, b) => {
+      const valA = isHealthMode ? (Number(a.healthScore) || 0) : (Number(a.impact) || 0);
+      const valB = isHealthMode ? (Number(b.healthScore) || 0) : (Number(b.impact) || 0);
+      if (valB !== valA) {
+        return topSortDir === "asc" ? valA - valB : valB - valA;
+      }
+      return a.name.localeCompare(b.name);
+    })
     .slice(0, 10);
 
   const topListEl = document.getElementById("topFoodsList");
   if (topListEl) {
     topListEl.innerHTML = top.map((f) => {
-      const impactVal = Number(f.impact) || 0;
+      const metricVal = isHealthMode ? (Number(f.healthScore) || 0) : (Number(f.impact) || 0);
+      const metricLabel = isHealthMode ? "Health Score" : "Dietary Impact";
       return `
         <div class="food-item">
           <div>
             <strong>${escapeHtml(f.name)}</strong>
             <div class="food-meta">Nutri ${f.nutri} • Yuka ${f.yuka} • OFF ${f.off} • Epi ${f.epi}${f.weeklyGrams ? ` • ${f.weeklyGrams}g/wk` : ""}</div>
           </div>
-          <span class="badge ${scoreBadgeClass(impactVal)}" title="Dietary Impact">${impactVal.toFixed(1)}</span>
+          <span class="badge ${scoreBadgeClass(metricVal)}" title="${metricLabel}">${metricVal.toFixed(1)}</span>
         </div>
       `;
     }).join("");
@@ -1279,6 +1317,7 @@ function escapeHtml(str) {
 window.addEventListener("load", () => {
   loadSettingsUI();
   syncColumnControls();
+  syncTopMetricUI();
   initScrollSyncListeners();
   updatePreview();
   setTimeout(initGoogleAuth, 600);

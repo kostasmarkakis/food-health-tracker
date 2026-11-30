@@ -88,7 +88,14 @@
     <div class="card">
       <div class="card-header">
         <h2>Top Weekly Drivers</h2>
-        <button id="refreshBtn" class="btn btn-ghost">↻ Sync</button>
+        <div class="row-actions">
+          <select id="topMetricSelect" aria-label="Rank Top 10 by">
+            <option value="impact" selected>Dietary Impact</option>
+            <option value="healthScore">Health Score</option>
+          </select>
+          <button type="button" id="topSortDirBtn" class="btn btn-ghost" data-dir="desc" title="Toggle Top 10 sort direction">↓ Desc</button>
+          <button id="refreshBtn" class="btn btn-ghost">↻ Sync</button>
+        </div>
       </div>
       <div id="topFoodsList" class="list"></div>
     </div>
