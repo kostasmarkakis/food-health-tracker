@@ -31,7 +31,7 @@ const ENERGY_COLUMNS = [
   { key: "satFat", label: "Sat. Fat (/100g)", inputId: "gSatFat" },
   { key: "carbs", label: "Carbs (/100g)", inputId: "gCarbs" },
   { key: "sugars", label: "Sugars (/100g)", inputId: "gSugars" },
-  { key: "sodium", label: "Sodium (/100g)", inputId: "gSodium" }
+  { key: "sodium", label: "Sodium (/100g)", inputId: "gSalt" }
 ];
 
 const ALL_COLUMN_DEFS = [...CORE_COLUMNS, ...NUTRIENT_COLUMNS, ...ENERGY_COLUMNS];
@@ -1225,6 +1225,25 @@ document.getElementById("resetFiltersBtn")?.addEventListener("click", () => {
 });
 
 // --- Add Form & Live Preview ---
+function saltGramsToSodiumMg(saltGrams) {
+  const g = parseNum(saltGrams);
+  if (g === null || !Number.isFinite(g)) return null;
+  return g * 400;
+}
+
+function updateSaltSodiumPreview() {
+  const saltEl = document.getElementById("gSalt");
+  const hintEl = document.getElementById("saltToSodiumHint");
+  if (!saltEl || !hintEl) return;
+
+  const sodiumMg = saltGramsToSodiumMg(saltEl.value);
+  hintEl.textContent = sodiumMg !== null
+    ? `= ${formatMetricVal(sodiumMg)} mg sodium`
+    : "= 0 mg sodium";
+}
+
+document.getElementById("gSalt")?.addEventListener("input", updateSaltSodiumPreview);
+
 function updatePreview() {
   const score = computeHealthScore(
     document.getElementById("fNutri")?.value,
@@ -1242,6 +1261,11 @@ function updatePreview() {
 function collectNutrientAndGuardrailInputs() {
   const metrics = {};
   for (const col of [...NUTRIENT_COLUMNS, ...ENERGY_COLUMNS]) {
+    if (col.key === "sodium") {
+      const saltVal = document.getElementById("gSalt")?.value;
+      metrics.sodium = saltVal === "" || saltVal === undefined ? null : saltGramsToSodiumMg(saltVal);
+      continue;
+    }
     const raw = document.getElementById(col.inputId)?.value;
     metrics[col.key] = raw === "" || raw === undefined ? null : parseNum(raw);
   }
@@ -1277,10 +1301,7 @@ function populateNutrientAndGuardrailFromOff(nutriments = {}) {
     gTotalFat: parseNum(nutriments.fat_100g),
     gSatFat: parseNum(nutriments["saturated-fat_100g"]),
     gCarbs: parseNum(nutriments.carbohydrates_100g),
-    gSugars: parseNum(nutriments.sugars_100g),
-    gSodium: parseNum(nutriments.sodium_100g) !== null
-      ? parseNum(nutriments.sodium_100g) * 1000
-      : null
+    gSugars: parseNum(nutriments.sugars_100g)
   };
 
   Object.entries(mapping).forEach(([inputId, val]) => {
@@ -1289,6 +1310,18 @@ function populateNutrientAndGuardrailFromOff(nutriments = {}) {
       el.value = formatMetricVal(val);
     }
   });
+
+  const salt100g = parseNum(nutriments.salt_100g);
+  const sodium100g = parseNum(nutriments.sodium_100g);
+  const resolvedSaltGrams = salt100g !== null
+    ? salt100g
+    : (sodium100g !== null ? sodium100g * 2.5 : null);
+
+  const saltInput = document.getElementById("gSalt");
+  if (saltInput && resolvedSaltGrams !== null && Number.isFinite(resolvedSaltGrams)) {
+    saltInput.value = formatMetricVal(resolvedSaltGrams);
+    updateSaltSodiumPreview();
+  }
 }
 
 document.getElementById("addFoodForm")?.addEventListener("submit", async (e) => {
@@ -1310,6 +1343,7 @@ document.getElementById("addFoodForm")?.addEventListener("submit", async (e) => 
   };
   await appendFoodRow(item);
   e.target.reset();
+  updateSaltSodiumPreview();
   updatePreview();
 });
 
@@ -1434,6 +1468,7 @@ window.addEventListener("load", () => {
   syncColumnControls();
   syncTopMetricUI();
   initScrollSyncListeners();
+  updateSaltSodiumPreview();
   updatePreview();
   setTimeout(initGoogleAuth, 600);
 });
