@@ -131,6 +131,50 @@ input, select {
   gap: 10px;
 }
 
+.grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
+
+.form-group {
+  border: 1px solid var(--surface-alt);
+  border-radius: 12px;
+  padding: 14px;
+  margin-bottom: 14px;
+  background: rgba(15, 23, 42, 0.45);
+}
+
+.form-group-nutrients {
+  border-color: rgba(16, 185, 129, 0.4);
+}
+
+.form-group-guardrails {
+  border-color: rgba(245, 158, 11, 0.4);
+}
+
+.form-group-title {
+  padding: 0 8px;
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.form-group-nutrients .form-group-title {
+  color: #34d399;
+}
+
+.form-group-guardrails .form-group-title {
+  color: #fbbf24;
+}
+
+@media (max-width: 640px) {
+  .grid-2,
+  .grid-3 {
+    grid-template-columns: 1fr;
+  }
+}
+
 .btn {
   border: none;
   border-radius: 10px;

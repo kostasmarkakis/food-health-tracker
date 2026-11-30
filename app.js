@@ -13,25 +13,25 @@ const CORE_COLUMNS = [
 
 // Matches columns B..J of the Lookup tab (per 100g)
 const NUTRIENT_COLUMNS = [
-  { key: "fiber", label: "Fiber (/100g)" },
-  { key: "protein", label: "Protein (/100g)" },
-  { key: "potassium", label: "Potassium (/100g)" },
-  { key: "magnesium", label: "Magnesium (/100g)" },
-  { key: "calcium", label: "Calcium (/100g)" },
-  { key: "iron", label: "Iron (/100g)" },
-  { key: "vitC", label: "Vitamin C (/100g)" },
-  { key: "vitA", label: "Vitamin A (/100g)" },
-  { key: "vitB12", label: "Vitamin B12 (/100g)" }
+  { key: "fiber", label: "Fiber (/100g)", inputId: "nFiber" },
+  { key: "protein", label: "Protein (/100g)", inputId: "nProtein" },
+  { key: "potassium", label: "Potassium (/100g)", inputId: "nPotassium" },
+  { key: "magnesium", label: "Magnesium (/100g)", inputId: "nMagnesium" },
+  { key: "calcium", label: "Calcium (/100g)", inputId: "nCalcium" },
+  { key: "iron", label: "Iron (/100g)", inputId: "nIron" },
+  { key: "vitC", label: "Vitamin C (/100g)", inputId: "nVitC" },
+  { key: "vitA", label: "Vitamin A (/100g)", inputId: "nVitA" },
+  { key: "vitB12", label: "Vitamin B12 (/100g)", inputId: "nVitB12" }
 ];
 
 // Matches columns K..P of the Lookup tab (per 100g)
 const ENERGY_COLUMNS = [
-  { key: "calories", label: "Calories (/100g)" },
-  { key: "totalFat", label: "Total Fat (/100g)" },
-  { key: "satFat", label: "Sat. Fat (/100g)" },
-  { key: "carbs", label: "Carbs (/100g)" },
-  { key: "sugars", label: "Sugars (/100g)" },
-  { key: "sodium", label: "Sodium (/100g)" }
+  { key: "calories", label: "Calories (/100g)", inputId: "gCalories" },
+  { key: "totalFat", label: "Total Fat (/100g)", inputId: "gTotalFat" },
+  { key: "satFat", label: "Sat. Fat (/100g)", inputId: "gSatFat" },
+  { key: "carbs", label: "Carbs (/100g)", inputId: "gCarbs" },
+  { key: "sugars", label: "Sugars (/100g)", inputId: "gSugars" },
+  { key: "sodium", label: "Sodium (/100g)", inputId: "gSodium" }
 ];
 
 const ALL_COLUMN_DEFS = [...CORE_COLUMNS, ...NUTRIENT_COLUMNS, ...ENERGY_COLUMNS];
@@ -71,6 +71,7 @@ let accessToken = null;
 let foods = [];
 let lookupByName = {};
 let lookupLoaded = false;
+let lookupRowCount = 1;
 let headerMap = {};
 let html5QrCode = null;
 let currentSortField = "healthScore";
@@ -482,10 +483,11 @@ async function fetchLookupDataIfNeeded(force = false) {
     headers: { Authorization: `Bearer ${accessToken}` }
   });
   const data = await res.json();
-  if (data.error || !data.values || data.values.length < 2) {
+  if (data.error || !data.values || data.values.length < 1) {
     return;
   }
 
+  lookupRowCount = data.values.length;
   const map = {};
   data.values.slice(1).forEach((row) => {
     const key = normKey(row[0]);
@@ -613,13 +615,35 @@ async function appendFoodRow(item) {
     body: JSON.stringify({ values: [row] })
   });
 
-  if (res.ok) {
-    await fetchSheetData();
-    switchTab("catalog");
-  } else {
+  if (!res.ok) {
     const err = await res.json();
     alert("Failed to write to sheet: " + (err.error?.message || "Unknown error"));
+    return;
   }
+
+  const allMetricCols = [...NUTRIENT_COLUMNS, ...ENERGY_COLUMNS];
+  const hasLookupData = allMetricCols.some(col => item.metrics?.[col.key] !== null && item.metrics?.[col.key] !== undefined);
+  if (hasLookupData) {
+    await fetchLookupDataIfNeeded();
+    const lookupRow = [
+      item.name,
+      ...allMetricCols.map(col => item.metrics[col.key] ?? "")
+    ];
+    const targetLookupRow = Math.max(2, lookupRowCount + 1);
+    const lookupUrl = `https://sheets.googleapis.com/v4/spreadsheets/${sheetId}/values/${encodeURIComponent("Lookup")}!A${targetLookupRow}:P${targetLookupRow}?valueInputOption=USER_ENTERED`;
+    await fetch(lookupUrl, {
+      method: "PUT",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({ values: [lookupRow] })
+    });
+    lookupLoaded = false;
+  }
+
+  await fetchSheetData();
+  switchTab("catalog");
 }
 
 // --- Product Detail Panel (Right Hand Side) ---
@@ -1215,6 +1239,58 @@ function updatePreview() {
   document.getElementById(id)?.addEventListener("input", updatePreview);
 });
 
+function collectNutrientAndGuardrailInputs() {
+  const metrics = {};
+  for (const col of [...NUTRIENT_COLUMNS, ...ENERGY_COLUMNS]) {
+    const raw = document.getElementById(col.inputId)?.value;
+    metrics[col.key] = raw === "" || raw === undefined ? null : parseNum(raw);
+  }
+  return metrics;
+}
+
+function populateNutrientAndGuardrailFromOff(nutriments = {}) {
+  const mapping = {
+    nFiber: parseNum(nutriments.fiber_100g),
+    nProtein: parseNum(nutriments.proteins_100g),
+    nPotassium: parseNum(nutriments.potassium_100g) !== null
+      ? parseNum(nutriments.potassium_100g) * 1000
+      : null,
+    nMagnesium: parseNum(nutriments.magnesium_100g) !== null
+      ? parseNum(nutriments.magnesium_100g) * 1000
+      : null,
+    nCalcium: parseNum(nutriments.calcium_100g) !== null
+      ? parseNum(nutriments.calcium_100g) * 1000
+      : null,
+    nIron: parseNum(nutriments.iron_100g) !== null
+      ? parseNum(nutriments.iron_100g) * 1000
+      : null,
+    nVitC: parseNum(nutriments["vitamin-c_100g"]) !== null
+      ? parseNum(nutriments["vitamin-c_100g"]) * 1000
+      : null,
+    nVitA: parseNum(nutriments["vitamin-a_100g"]) !== null
+      ? parseNum(nutriments["vitamin-a_100g"]) * 1000000
+      : null,
+    nVitB12: parseNum(nutriments["vitamin-b12_100g"]) !== null
+      ? parseNum(nutriments["vitamin-b12_100g"]) * 1000000
+      : null,
+    gCalories: parseNum(nutriments["energy-kcal_100g"]),
+    gTotalFat: parseNum(nutriments.fat_100g),
+    gSatFat: parseNum(nutriments["saturated-fat_100g"]),
+    gCarbs: parseNum(nutriments.carbohydrates_100g),
+    gSugars: parseNum(nutriments.sugars_100g),
+    gSodium: parseNum(nutriments.sodium_100g) !== null
+      ? parseNum(nutriments.sodium_100g) * 1000
+      : null
+  };
+
+  Object.entries(mapping).forEach(([inputId, val]) => {
+    const el = document.getElementById(inputId);
+    if (el && val !== null && Number.isFinite(val)) {
+      el.value = formatMetricVal(val);
+    }
+  });
+}
+
 document.getElementById("addFoodForm")?.addEventListener("submit", async (e) => {
   e.preventDefault();
   const nutri = document.getElementById("fNutri").value;
@@ -1229,7 +1305,8 @@ document.getElementById("addFoodForm")?.addEventListener("submit", async (e) => 
     epi,
     healthScore: computeHealthScore(nutri, yuka, off, epi),
     grams: parseFloat(document.getElementById("fGrams").value) || 0,
-    freq: parseFloat(document.getElementById("fFreq").value) || 0
+    freq: parseFloat(document.getElementById("fFreq").value) || 0,
+    metrics: collectNutrientAndGuardrailInputs()
   };
   await appendFoodRow(item);
   e.target.reset();
@@ -1272,7 +1349,6 @@ async function stopScanner() {
 function estimateYukaScoreFromOff(product) {
   if (!product || typeof product !== "object") return null;
 
-  // 1. Nutrition component (0..100, 60% weight)
   const grade = String(product.nutriscore_grade || "").toUpperCase();
   let nutritionScore = NUTRI_MAP[grade];
   if (nutritionScore === undefined && typeof product.nutriscore_score === "number") {
@@ -1281,11 +1357,9 @@ function estimateYukaScoreFromOff(product) {
   }
   if (nutritionScore === undefined) nutritionScore = 50;
 
-  // 2. Additives component (0..100, 30% weight)
   const additives = Array.isArray(product.additives_tags) ? product.additives_tags : [];
   const additiveScore = Math.max(0, 100 - additives.length * 18);
 
-  // 3. Organic component (0..100, 10% weight)
   const labels = Array.isArray(product.labels_tags)
     ? product.labels_tags.map(l => String(l).toLowerCase())
     : [];
@@ -1323,12 +1397,13 @@ async function lookupOpenFoodFacts(barcode) {
       yukaInput.value = estYuka;
     }
 
+    populateNutrientAndGuardrailFromOff(p.nutriments);
     updatePreview();
     statusEl.textContent =
       `Loaded "${p.product_name || barcode}" from Open Food Facts. ` +
       (estYuka !== null
-        ? `Estimated Yuka score (${estYuka}) filled from OFF nutrition/additives/organic data — verify & add Epi Score.`
-        : "Add Yuka & Epi Score manually.");
+        ? `Estimated Yuka score (${estYuka}) and available nutrients/guardrails filled — verify & add Epi Score.`
+        : "Available nutrients/guardrails filled — add Yuka & Epi Score.");
   } catch (err) {
     statusEl.textContent = "Error querying Open Food Facts.";
   }
