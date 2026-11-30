@@ -946,6 +946,33 @@ input, select {
   color: var(--text);
 }
 
+.detail-info-table tr.detail-row-good th,
+.detail-info-table tr.detail-row-good td {
+  background: rgba(16, 185, 129, 0.14);
+}
+
+.detail-info-table tr.detail-row-good td strong {
+  color: #34d399;
+}
+
+.detail-info-table tr.detail-row-warn th,
+.detail-info-table tr.detail-row-warn td {
+  background: rgba(245, 158, 11, 0.14);
+}
+
+.detail-info-table tr.detail-row-warn td strong {
+  color: #fbbf24;
+}
+
+.detail-info-table tr.detail-row-bad th,
+.detail-info-table tr.detail-row-bad td {
+  background: rgba(239, 68, 68, 0.16);
+}
+
+.detail-info-table tr.detail-row-bad td strong {
+  color: #f87171;
+}
+
 .detail-info-table tr:last-child th,
 .detail-info-table tr:last-child td {
   border-bottom: none;

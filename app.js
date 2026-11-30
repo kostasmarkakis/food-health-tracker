@@ -1311,6 +1311,57 @@ function closeProductDetail() {
   requestAnimationFrame(syncTopScrollBar);
 }
 
+// Pure native per-100g food quality highlighting (independent of weekly intake)
+function getDetailMetricTone(key, kind, rawValue) {
+  const val = Number(rawValue);
+  if (!Number.isFinite(val) || val <= 0) return "";
+
+  if (kind === "nutrient") {
+    const goodThresholds = {
+      fiber: 6,        // g / 100g (high fiber)
+      protein: 12,     // g / 100g (high protein)
+      potassium: 525,  // mg / 100g
+      magnesium: 60,   // mg / 100g
+      calcium: 150,    // mg / 100g
+      iron: 2.5,       // mg / 100g
+      vitC: 15,        // mg / 100g
+      vitA: 50,        // µg (or sheet unit) / 100g
+      vitB12: 0.5      // µg / 100g
+    };
+    const threshold = goodThresholds[key];
+    return threshold !== undefined && val >= threshold ? "detail-row-good" : "";
+  }
+
+  if (kind === "guardrail") {
+    const badThresholds = {
+      calories: 300,   // kcal / 100g
+      totalFat: 17.5,  // g / 100g (high fat)
+      satFat: 5,       // g / 100g (high sat fat)
+      carbs: 45,       // g / 100g
+      sugars: 22.5,    // g / 100g (high sugars)
+      sodium: 600      // mg / 100g (~1.5g salt / 100g)
+    };
+    const warnThresholds = {
+      calories: 180,
+      totalFat: 10,
+      satFat: 2.5,
+      carbs: 25,
+      sugars: 10,
+      sodium: 300
+    };
+
+    if (badThresholds[key] !== undefined && val >= badThresholds[key]) {
+      return "detail-row-bad";
+    }
+    if (warnThresholds[key] !== undefined && val >= warnThresholds[key]) {
+      return "detail-row-warn";
+    }
+    return "";
+  }
+
+  return "";
+}
+
 async function renderDetailPanel(statusMessage = "") {
   const panel = document.getElementById("productDetailPanel");
   const layout = document.getElementById("catalogLayout");
@@ -1423,17 +1474,25 @@ async function renderDetailPanel(statusMessage = "") {
 
   const lookup = lookupByName[normKey(food.name)] || {};
   const infoRows = [
-    ["Nutri-Score", food.nutri],
-    ["Yuka Score", food.yuka],
-    ["Open Food Facts", food.off],
-    ["Epi Score", food.epi],
-    ["Health Score", Number(food.healthScore).toFixed(1)],
-    ["Dietary Impact", Number(food.impact).toFixed(1)],
-    ["Portion (g)", formatMetricVal(food.grams)],
-    ["Frequency (/wk)", formatMetricVal(food.freq)],
-    ["Weekly Qty (g)", formatMetricVal(food.weeklyGrams)],
-    ...NUTRIENT_COLUMNS.map(c => [c.label, formatMetricVal(lookup[c.key])]),
-    ...ENERGY_COLUMNS.map(c => [c.label, formatMetricVal(lookup[c.key])])
+    { label: "Nutri-Score", val: food.nutri, rowClass: "" },
+    { label: "Yuka Score", val: food.yuka, rowClass: "" },
+    { label: "Open Food Facts", val: food.off, rowClass: "" },
+    { label: "Epi Score", val: food.epi, rowClass: "" },
+    { label: "Health Score", val: Number(food.healthScore).toFixed(1), rowClass: "" },
+    { label: "Dietary Impact", val: Number(food.impact).toFixed(1), rowClass: "" },
+    { label: "Portion (g)", val: formatMetricVal(food.grams), rowClass: "" },
+    { label: "Frequency (/wk)", val: formatMetricVal(food.freq), rowClass: "" },
+    { label: "Weekly Qty (g)", val: formatMetricVal(food.weeklyGrams), rowClass: "" },
+    ...NUTRIENT_COLUMNS.map(c => ({
+      label: c.label,
+      val: formatMetricVal(lookup[c.key]),
+      rowClass: getDetailMetricTone(c.key, "nutrient", lookup[c.key])
+    })),
+    ...ENERGY_COLUMNS.map(c => ({
+      label: c.label,
+      val: formatMetricVal(lookup[c.key]),
+      rowClass: getDetailMetricTone(c.key, "guardrail", lookup[c.key])
+    }))
   ];
 
   const tableWrap = document.getElementById("detailInfoTableWrap");
@@ -1441,8 +1500,8 @@ async function renderDetailPanel(statusMessage = "") {
     tableWrap.innerHTML = `
       <table class="detail-info-table">
         <tbody>
-          ${infoRows.map(([label, val]) => `
-            <tr>
+          ${infoRows.map(({ label, val, rowClass }) => `
+            <tr class="${rowClass}">
               <th>${escapeHtml(label)}</th>
               <td><strong>${escapeHtml(String(val))}</strong></td>
             </tr>
