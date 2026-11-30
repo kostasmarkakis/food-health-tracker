@@ -1,4 +1,4 @@
-const SCOPES = "https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/drive.file";
+const SCOPES = "https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/drive";
 const NUTRI_MAP = { A: 100, B: 75, C: 50, D: 25, E: 0 };
 const NUTRI_RANK = { A: 5, B: 4, C: 3, D: 2, E: 1 };
 
@@ -86,6 +86,9 @@ let openDashboardPanels = {
 };
 let sheetCoverageRatios = null;
 let sheetGuardrailAdherence = null;
+let resolvedDriveFolderId = "";
+let resolvedDriveFolderSource = "";
+const driveGalleryCache = {};
 
 function setText(id, value) {
   const el = document.getElementById(id);
@@ -94,6 +97,18 @@ function setText(id, value) {
 
 function normKey(str) {
   return String(str || "").trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+function slugifyFoodName(name) {
+  return String(name || "")
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+function looksLikeDriveId(value) {
+  return /^[a-zA-Z0-9_-]{20,}$/.test(String(value || "").trim()) && !/\s/.test(value);
 }
 
 function parseNum(val) {
@@ -317,6 +332,9 @@ document.getElementById("saveSettingsBtn")?.addEventListener("click", () => {
   localStorage.setItem("fht_sheet_id", document.getElementById("sheetIdInput").value.trim());
   localStorage.setItem("fht_sheet_name", document.getElementById("sheetNameInput").value.trim() || "Overall");
   localStorage.setItem("fht_drive_folder_id", document.getElementById("driveFolderInput").value.trim());
+  resolvedDriveFolderId = "";
+  resolvedDriveFolderSource = "";
+  Object.keys(driveGalleryCache).forEach(k => delete driveGalleryCache[k]);
   document.getElementById("settingsPanel")?.classList.add("hidden");
 
   if (accessToken) {
@@ -659,22 +677,97 @@ document.querySelectorAll(".breakdown-close-btn").forEach((btn) => {
   });
 });
 
-// --- Google Drive Photo Upload ---
+// --- Google Drive Folder Resolution, Photo Search & Upload ---
+async function resolveDriveFolderId(forceRefresh = false) {
+  const { driveFolderId: rawInput } = getSettings();
+  const input = String(rawInput || "").trim();
+  if (!input) {
+    resolvedDriveFolderId = "";
+    resolvedDriveFolderSource = "";
+    return "";
+  }
+
+  if (!forceRefresh && resolvedDriveFolderSource === input && resolvedDriveFolderId) {
+    return resolvedDriveFolderId;
+  }
+
+  if (looksLikeDriveId(input)) {
+    resolvedDriveFolderId = input;
+    resolvedDriveFolderSource = input;
+    return input;
+  }
+
+  if (!accessToken) return "";
+
+  const escapedName = input.replace(/'/g, "\\'");
+  const q = encodeURIComponent(
+    `mimeType = 'application/vnd.google-apps.folder' and name = '${escapedName}' and trashed = false`
+  );
+  const res = await fetch(
+    `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)&pageSize=10`,
+    { headers: { Authorization: `Bearer ${accessToken}` } }
+  );
+  const data = await res.json();
+  const match = Array.isArray(data.files) ? data.files[0] : null;
+  if (match?.id) {
+    resolvedDriveFolderId = match.id;
+    resolvedDriveFolderSource = input;
+    return match.id;
+  }
+
+  return "";
+}
+
+async function fetchDrivePhotosForFood(foodName, forceRefresh = false) {
+  const slug = slugifyFoodName(foodName);
+  if (!slug || !accessToken) return [];
+
+  const folderId = await resolveDriveFolderId(forceRefresh);
+  const cacheKey = `${folderId || "root"}::${slug}`;
+  if (!forceRefresh && driveGalleryCache[cacheKey]) {
+    return driveGalleryCache[cacheKey];
+  }
+
+  const parentClause = folderId ? `'${folderId}' in parents and ` : "";
+  const safePrefix = slug.replace(/'/g, "\\'");
+  const q = encodeURIComponent(
+    `${parentClause}mimeType contains 'image/' and name contains '${safePrefix}' and trashed = false`
+  );
+
+  const res = await fetch(
+    `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)&orderBy=name&pageSize=30`,
+    { headers: { Authorization: `Bearer ${accessToken}` } }
+  );
+  const data = await res.json();
+  const files = Array.isArray(data.files) ? data.files : [];
+
+  const matched = files
+    .filter((f) => {
+      const baseNoExt = String(f.name || "").toLowerCase().replace(/\.[^.]+$/, "");
+      return baseNoExt === slug || baseNoExt.startsWith(`${slug}-`) || baseNoExt.startsWith(`${slug}_`);
+    })
+    .map((f) => ({
+      id: f.id,
+      name: f.name,
+      url: `https://lh3.googleusercontent.com/d/${f.id}`
+    }));
+
+  driveGalleryCache[cacheKey] = matched;
+  return matched;
+}
+
 async function uploadPhotoToGoogleDrive(file, productName) {
   if (!accessToken) {
     requestToken("consent");
-    throw new Error("Sign in with Google to grant Drive upload access, then try again.");
+    throw new Error("Sign in with Google to grant Drive access, then try again.");
   }
 
-  const { driveFolderId } = getSettings();
-  const safeSlug = String(productName || "food")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-|-$/g, "") || "food";
+  const folderId = await resolveDriveFolderId();
+  const safeSlug = slugifyFoodName(productName) || "food";
   const ext = (file.name.split(".").pop() || "jpg").toLowerCase();
 
   const metadata = { name: `${safeSlug}-${Date.now()}.${ext}` };
-  if (driveFolderId) metadata.parents = [driveFolderId];
+  if (folderId) metadata.parents = [folderId];
 
   const form = new FormData();
   form.append("metadata", new Blob([JSON.stringify(metadata)], { type: "application/json" }));
@@ -701,6 +794,7 @@ async function uploadPhotoToGoogleDrive(file, productName) {
     body: JSON.stringify({ role: "reader", type: "anyone" })
   });
 
+  Object.keys(driveGalleryCache).forEach(k => delete driveGalleryCache[k]);
   return `https://lh3.googleusercontent.com/d/${fileId}`;
 }
 
@@ -894,7 +988,7 @@ function closeProductDetail() {
   requestAnimationFrame(syncTopScrollBar);
 }
 
-function renderDetailPanel() {
+async function renderDetailPanel() {
   const panel = document.getElementById("productDetailPanel");
   const layout = document.getElementById("catalogLayout");
   if (!panel || !layout) return;
@@ -912,22 +1006,43 @@ function renderDetailPanel() {
   setText("detailProductName", food.name);
   setText("detailSubMeta", `Portion: ${food.grams || 0}g • Weekly: ${food.weeklyGrams || 0}g/wk`);
 
-  const photoUrl = productPhotos[normKey(food.name)] || "";
-  const imgEl = document.getElementById("detailPhotoImg");
-  const placeholderEl = document.getElementById("detailPhotoPlaceholder");
+  const manualUrl = productPhotos[normKey(food.name)] || "";
   const urlInputEl = document.getElementById("detailPhotoUrlInput");
-
-  if (urlInputEl) urlInputEl.value = photoUrl;
+  if (urlInputEl) urlInputEl.value = manualUrl;
   setText("detailPhotoStatus", "");
 
-  if (imgEl && placeholderEl) {
-    if (photoUrl) {
-      imgEl.src = photoUrl;
-      imgEl.classList.remove("hidden");
+  const galleryEl = document.getElementById("detailPhotoGallery");
+  const placeholderEl = document.getElementById("detailPhotoPlaceholder");
+
+  const photos = [];
+  if (manualUrl) {
+    photos.push({ name: "Saved photo", url: manualUrl });
+  }
+
+  if (accessToken) {
+    try {
+      const driveMatches = await fetchDrivePhotosForFood(food.name);
+      for (const item of driveMatches) {
+        if (!photos.some(p => p.url === item.url)) {
+          photos.push(item);
+        }
+      }
+    } catch (_) {}
+  }
+
+  if (galleryEl && placeholderEl) {
+    if (photos.length > 0) {
+      galleryEl.innerHTML = photos.map((p) => `
+        <div class="detail-gallery-card">
+          <img src="${escapeHtml(p.url)}" alt="${escapeHtml(p.name)}" class="detail-photo-thumb" />
+          <span class="detail-photo-caption" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</span>
+        </div>
+      `).join("");
+      galleryEl.classList.remove("hidden");
       placeholderEl.classList.add("hidden");
     } else {
-      imgEl.removeAttribute("src");
-      imgEl.classList.add("hidden");
+      galleryEl.innerHTML = "";
+      galleryEl.classList.add("hidden");
       placeholderEl.classList.remove("hidden");
     }
   }
