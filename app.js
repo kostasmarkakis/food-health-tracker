@@ -78,6 +78,7 @@ let currentSortField = "healthScore";
 let isSyncingScroll = false;
 let selectedFoodName = null;
 let detailPhotoIndex = 0;
+let currentDetailPhotos = [];
 let productPhotos = loadProductPhotos();
 let topMetric = localStorage.getItem(TOP_METRIC_STORAGE_KEY) || "impact";
 let topSortDir = localStorage.getItem(TOP_SORT_DIR_STORAGE_KEY) === "asc" ? "asc" : "desc";
@@ -110,6 +111,16 @@ function slugifyFoodName(name) {
 
 function looksLikeDriveId(value) {
   return /^[a-zA-Z0-9_-]{20,}$/.test(String(value || "").trim()) && !/\s/.test(value);
+}
+
+function extractDriveFileIdFromUrl(url) {
+  const raw = String(url || "").trim();
+  if (!raw) return "";
+  const dMatch = raw.match(/\/d\/([a-zA-Z0-9_-]+)/);
+  if (dMatch && dMatch[1]) return dMatch[1];
+  const idMatch = raw.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+  if (idMatch && idMatch[1]) return idMatch[1];
+  return "";
 }
 
 function parseNum(val) {
@@ -706,7 +717,7 @@ document.querySelectorAll(".breakdown-close-btn").forEach((btn) => {
   });
 });
 
-// --- Google Drive Root Path Resolution, Photo Search, Copy & Upload ---
+// --- Google Drive Root Path Resolution, Photo Search, Copy, Delete & Upload ---
 async function findOrCreateChildFolder(folderName, parentId = "root", createIfMissing = false) {
   const escapedName = String(folderName).replace(/'/g, "\\'");
   const q = encodeURIComponent(
@@ -829,6 +840,31 @@ async function copyDriveFolderPhotos(sourceFolderId, targetFolderId) {
 
   Object.keys(driveGalleryCache).forEach(k => delete driveGalleryCache[k]);
   return copiedCount;
+}
+
+async function deleteDriveFileById(fileId) {
+  if (!fileId) return false;
+  if (!accessToken) {
+    requestToken("consent");
+    throw new Error("Sign in with Google to delete files from Google Drive.");
+  }
+
+  const res = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}`, {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${accessToken}` }
+  });
+
+  if (!res.ok && res.status !== 404) {
+    let errMsg = "Failed to delete file from Google Drive.";
+    try {
+      const errData = await res.json();
+      errMsg = errData.error?.message || errMsg;
+    } catch (_) {}
+    throw new Error(errMsg);
+  }
+
+  Object.keys(driveGalleryCache).forEach(k => delete driveGalleryCache[k]);
+  return true;
 }
 
 async function fetchDrivePhotosForFood(foodName, forceRefresh = false) {
@@ -1108,13 +1144,14 @@ function openProductDetail(foodName) {
 function closeProductDetail() {
   selectedFoodName = null;
   detailPhotoIndex = 0;
+  currentDetailPhotos = [];
   document.getElementById("productDetailPanel")?.classList.add("hidden");
   document.getElementById("catalogLayout")?.classList.remove("has-detail");
   renderCatalog();
   requestAnimationFrame(syncTopScrollBar);
 }
 
-async function renderDetailPanel() {
+async function renderDetailPanel(statusMessage = "") {
   const panel = document.getElementById("productDetailPanel");
   const layout = document.getElementById("catalogLayout");
   if (!panel || !layout) return;
@@ -1135,14 +1172,19 @@ async function renderDetailPanel() {
   const manualUrl = productPhotos[normKey(food.name)] || "";
   const urlInputEl = document.getElementById("detailPhotoUrlInput");
   if (urlInputEl) urlInputEl.value = manualUrl;
-  setText("detailPhotoStatus", "");
+  setText("detailPhotoStatus", statusMessage);
 
   const galleryEl = document.getElementById("detailPhotoGallery");
   const placeholderEl = document.getElementById("detailPhotoPlaceholder");
 
   const photos = [];
   if (manualUrl) {
-    photos.push({ name: "Saved photo", url: manualUrl });
+    photos.push({
+      id: extractDriveFileIdFromUrl(manualUrl),
+      name: "Saved photo",
+      url: manualUrl,
+      isSavedManual: true
+    });
   }
 
   if (accessToken) {
@@ -1150,11 +1192,13 @@ async function renderDetailPanel() {
       const driveMatches = await fetchDrivePhotosForFood(food.name);
       for (const item of driveMatches) {
         if (!photos.some(p => p.url === item.url)) {
-          photos.push(item);
+          photos.push({ ...item, isSavedManual: false });
         }
       }
     } catch (_) {}
   }
+
+  currentDetailPhotos = photos;
 
   if (galleryEl && placeholderEl) {
     if (photos.length > 0) {
@@ -1259,18 +1303,85 @@ document.getElementById("savePhotoUrlBtn")?.addEventListener("click", () => {
     delete productPhotos[key];
   }
   saveProductPhotos();
-  setText("detailPhotoStatus", normalized ? "Photo saved." : "Photo cleared.");
-  renderDetailPanel();
+  renderDetailPanel(normalized ? "Photo saved." : "Photo cleared.");
   renderCatalog();
 });
 
-document.getElementById("removePhotoBtn")?.addEventListener("click", () => {
+document.getElementById("removePhotoBtn")?.addEventListener("click", async () => {
   if (!selectedFoodName) return;
-  delete productPhotos[normKey(selectedFoodName)];
-  saveProductPhotos();
-  setText("detailPhotoStatus", "Photo removed.");
-  renderDetailPanel();
-  renderCatalog();
+  const foodKey = normKey(selectedFoodName);
+  const activePhoto = currentDetailPhotos[detailPhotoIndex] || null;
+
+  if (!activePhoto && !productPhotos[foodKey]) {
+    setText("detailPhotoStatus", "No picture to remove.");
+    return;
+  }
+
+  try {
+    if (activePhoto?.id) {
+      const ok = confirm(`Delete "${activePhoto.name}" from Google Drive?`);
+      if (!ok) return;
+      setText("detailPhotoStatus", "Deleting picture from Google Drive...");
+      await deleteDriveFileById(activePhoto.id);
+    }
+
+    if (activePhoto?.isSavedManual || !activePhoto?.id) {
+      delete productPhotos[foodKey];
+      saveProductPhotos();
+    } else if (productPhotos[foodKey] && extractDriveFileIdFromUrl(productPhotos[foodKey]) === activePhoto.id) {
+      delete productPhotos[foodKey];
+      saveProductPhotos();
+    }
+
+    if (detailPhotoIndex > 0 && detailPhotoIndex >= currentDetailPhotos.length - 1) {
+      detailPhotoIndex -= 1;
+    }
+
+    await renderDetailPanel("Picture removed.");
+    renderCatalog();
+  } catch (err) {
+    setText("detailPhotoStatus", err.message || "Could not remove picture.");
+  }
+});
+
+document.getElementById("removeAllPhotosBtn")?.addEventListener("click", async () => {
+  if (!selectedFoodName) return;
+  const targetName = selectedFoodName;
+  const foodKey = normKey(targetName);
+
+  let driveMatches = [];
+  if (accessToken) {
+    try {
+      driveMatches = await fetchDrivePhotosForFood(targetName, true);
+    } catch (_) {}
+  }
+
+  const hasManual = Boolean(productPhotos[foodKey]);
+  if (!driveMatches.length && !hasManual) {
+    setText("detailPhotoStatus", "No pictures to remove.");
+    return;
+  }
+
+  const totalCount = driveMatches.length + (hasManual ? 1 : 0);
+  const ok = confirm(`Remove all ${totalCount} picture(s) for "${targetName}"? Files in Google Drive will be permanently deleted.`);
+  if (!ok) return;
+
+  try {
+    setText("detailPhotoStatus", "Removing all pictures...");
+    for (const item of driveMatches) {
+      if (item.id) {
+        await deleteDriveFileById(item.id);
+      }
+    }
+    delete productPhotos[foodKey];
+    saveProductPhotos();
+    detailPhotoIndex = 0;
+
+    await renderDetailPanel("All pictures removed.");
+    renderCatalog();
+  } catch (err) {
+    setText("detailPhotoStatus", err.message || "Could not remove all pictures.");
+  }
 });
 
 document.getElementById("detailPhotoFileInput")?.addEventListener("change", async (e) => {
@@ -1284,8 +1395,7 @@ document.getElementById("detailPhotoFileInput")?.addEventListener("change", asyn
     const directUrl = await uploadPhotoToGoogleDrive(file, targetName);
     productPhotos[normKey(targetName)] = directUrl;
     saveProductPhotos();
-    setText("detailPhotoStatus", "Uploaded to Google Drive and linked!");
-    renderDetailPanel();
+    await renderDetailPanel("Uploaded to Google Drive and linked!");
     renderCatalog();
   } catch (err) {
     setText("detailPhotoStatus", err.message || "Could not upload to Google Drive.");
