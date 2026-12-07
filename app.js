@@ -54,6 +54,7 @@ const WEEKLY_GUARDRAIL_LIMITS = [
 ];
 
 const COLS_STORAGE_KEY = "fht_visible_columns";
+const TOP_METRIC_STORAGE_KEY = "fht_top_metric";
 const SERVING_GRAMS_PER_DAY_DIVISOR = 7 * 236.109032; // Aligns 9420.75 g/wk -> ~5.7 servings/day
 
 let tokenClient = null;
@@ -63,6 +64,7 @@ let lookupByName = {};
 let headerMap = {};
 let selectedFoodName = null;
 let activeDashboardPanel = null; // "coverage" | "guardrail" | null
+let topMetric = localStorage.getItem(TOP_METRIC_STORAGE_KEY) || "impact";
 let html5QrCode = null;
 
 // --- Helpers ---
@@ -102,7 +104,7 @@ function escapeHtml(str) {
   }[m]));
 }
 
-// --- Settings & Column Visibility Persistence ---
+// --- Settings, Top Metric & Column Visibility Persistence ---
 const getSettings = () => ({
   clientId: localStorage.getItem("fht_client_id") || "",
   sheetId: localStorage.getItem("fht_sheet_id") || "1X6ZyKBCrsx6eM8zWT15s_CDtFV4zZMlzCXpUoSsB54c",
@@ -129,6 +131,19 @@ function syncColumnCheckboxes() {
     cb.checked = activeCols.has(cb.dataset.col);
   });
 }
+
+function syncTopMetricUI() {
+  const sel = document.getElementById("topMetricSelect");
+  if (sel) {
+    sel.value = topMetric === "healthScore" ? "healthScore" : "impact";
+  }
+}
+
+document.getElementById("topMetricSelect")?.addEventListener("change", (e) => {
+  topMetric = e.currentTarget.value === "healthScore" ? "healthScore" : "impact";
+  localStorage.setItem(TOP_METRIC_STORAGE_KEY, topMetric);
+  renderApp();
+});
 
 function loadSettingsUI() {
   const s = getSettings();
@@ -206,10 +221,6 @@ function computeHealthScore(nutriGrade, yuka, off, epi) {
   return (nutriNum + Number(yuka || 0) + Number(off || 0) + Number(epi || 50)) / 4;
 }
 
-/**
- * Resolves weekly grams without overestimation:
- * Uses explicit "Weekly Quantity" (Column E) when present; otherwise falls back to grams * freq.
- */
 function resolveWeeklyGramsFromRow(row, map, grams, freq) {
   if (map.weeklyQty >= 0 && row[map.weeklyQty] !== undefined && row[map.weeklyQty] !== "") {
     const parsedWeekly = parseNum(row[map.weeklyQty]);
@@ -350,7 +361,8 @@ async function fetchSheetData() {
       const grams = headerMap.grams >= 0 ? (parseNum(row[headerMap.grams]) ?? 0) : 0;
       const freq = headerMap.freq >= 0 ? (parseNum(row[headerMap.freq]) ?? 0) : 0;
       const weeklyGrams = resolveWeeklyGramsFromRow(row, headerMap, grams, freq);
-      const impact = headerMap.impact >= 0 ? (parseNum(row[headerMap.impact]) ?? ((healthScore - 50) * (weeklyGrams / 100))) : ((healthScore - 50) * (weeklyGrams / 100));
+      const sheetImpact = headerMap.impact >= 0 ? parseNum(row[headerMap.impact]) : null;
+      const impact = sheetImpact !== null ? sheetImpact : ((healthScore - 50) * (weeklyGrams / 100));
 
       return {
         rowNumber: idx + 2,
@@ -508,7 +520,6 @@ function computeBreakdowns(foodList, lookupMap) {
     ? totalWeeklyGrams / SERVING_GRAMS_PER_DAY_DIVISOR
     : 0;
 
-  // Weighted blend matching Overall sheet structure
   const overallHealthScore =
     foodQualityScore !== null && guardrailScore !== null
       ? 0.25 * foodQualityScore + 0.40 * nutrientCompleteness + 0.35 * guardrailScore
@@ -786,6 +797,7 @@ function renderDetailPanel() {
 
 function renderApp() {
   setText("foodCount", foods.length);
+  syncTopMetricUI();
 
   const indicators = computeDashboardIndicators(foods, lookupByName);
 
@@ -826,22 +838,30 @@ function renderApp() {
     null
   );
 
+  // Rank Top 10 strictly by selected index (Dietary Impact or Health Score), descending
+  const isHealthMode = topMetric === "healthScore";
   const top = [...foods]
-    .sort((a, b) => (getEffectiveWeeklyGrams(b) || Math.abs(b.impact)) - (getEffectiveWeeklyGrams(a) || Math.abs(a.impact)))
+    .sort((a, b) => {
+      const valA = isHealthMode ? (Number(a.healthScore) || 0) : (Number(a.impact) || 0);
+      const valB = isHealthMode ? (Number(b.healthScore) || 0) : (Number(b.impact) || 0);
+      if (valB !== valA) return valB - valA;
+      return a.name.localeCompare(b.name);
+    })
     .slice(0, 10);
 
   const topListEl = document.getElementById("topFoodsList");
   if (topListEl) {
     topListEl.innerHTML = top.map((f) => {
-      const impactVal = Number(f.impact) || 0;
       const wGrams = getEffectiveWeeklyGrams(f);
+      const metricVal = isHealthMode ? (Number(f.healthScore) || 0) : (Number(f.impact) || 0);
+      const metricLabel = isHealthMode ? "Health Score" : "Dietary Impact";
       return `
         <div class="food-item">
           <div>
             <strong>${escapeHtml(f.name)}</strong>
             <div class="food-meta">Nutri ${f.nutri} • Yuka ${f.yuka} • OFF ${f.off} • Epi ${f.epi}${wGrams ? ` • ${formatMetricVal(wGrams)}g/wk` : ""}</div>
           </div>
-          <span class="badge ${scoreBadgeClass(impactVal)}" title="Dietary Impact">${impactVal.toFixed(1)}</span>
+          <span class="badge ${scoreBadgeClass(metricVal)}" title="${metricLabel}">${metricVal.toFixed(1)}</span>
         </div>
       `;
     }).join("");
@@ -1094,6 +1114,7 @@ document.querySelectorAll(".tab").forEach((btn) => {
 window.addEventListener("load", () => {
   loadSettingsUI();
   syncColumnCheckboxes();
+  syncTopMetricUI();
   updatePreview();
   setTimeout(initGoogleAuth, 600);
 });
