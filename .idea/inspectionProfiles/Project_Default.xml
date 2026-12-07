@@ -1,0 +1,87 @@
+<component name="InspectionProjectProfileManager">
+  <profile version="1.0">
+    <option name="myName" value="Project Default" />
+    <inspection_tool class="DuplicatedCode" enabled="true" level="WEAK WARNING" enabled_by_default="true">
+      <GlobalSettings restrictedDuplicateScope="SAME_FILE" />
+      <Languages>
+        <language isEnabled="false" name="Style Sheets" />
+        <language isEnabled="false" name="JavaScript" />
+        <language isEnabled="false" name="TypeScript" />
+        <language minSize="146" name="Python" />
+      </Languages>
+    </inspection_tool>
+    <inspection_tool class="PyInterpreterInspection" enabled="false" level="WARNING" enabled_by_default="false" />
+    <inspection_tool class="PyPackageRequirementsInspection" enabled="true" level="WARNING" enabled_by_default="true">
+      <option name="ignoredPackages">
+        <list>
+          <option value="pandas" />
+          <option value="numpy" />
+        </list>
+      </option>
+    </inspection_tool>
+    <inspection_tool class="PyPep8Inspection" enabled="true" level="WEAK WARNING" enabled_by_default="true">
+      <option name="ignoredErrors">
+        <list>
+          <option value="E302" />
+          <option value="W605" />
+        </list>
+      </option>
+    </inspection_tool>
+    <inspection_tool class="PyPep8NamingInspection" enabled="true" level="WEAK WARNING" enabled_by_default="true">
+      <option name="ignoredErrors">
+        <list>
+          <option value="N802" />
+          <option value="N806" />
+          <option value="N801" />
+        </list>
+      </option>
+    </inspection_tool>
+    <inspection_tool class="PyProtectedMemberInspection" enabled="false" level="WEAK WARNING" enabled_by_default="false" />
+    <inspection_tool class="PyTypeCheckerInspection" enabled="false" level="WEAK WARNING" enabled_by_default="false" editorAttributes="INFO_ATTRIBUTES" />
+    <inspection_tool class="PyUnresolvedReferencesInspection" enabled="false" level="WARNING" enabled_by_default="false">
+      <option name="ignoredIdentifiers">
+        <list>
+          <option value="pika" />
+          <option value="numpy" />
+          <option value="widgets.helpers.screeninfo" />
+          <option value="pyarrow" />
+          <option value="logging.Handler.baseFilename" />
+          <option value="calculator.algorithms.cost_requirements.sklearn" />
+          <option value="calculator.algorithms.cost_requirements.scipy" />
+          <option value="seaborn" />
+          <option value="calculator.algorithms.cost_requirements.matplotlib" />
+          <option value="matplotlib" />
+          <option value="calculator.algorithms.stats.scipy" />
+          <option value="numba" />
+          <option value="calculator.jobs.customFunctions.custom_functions" />
+          <option value="sqlalchemy" />
+          <option value="pythoncom.CoInitialize" />
+          <option value="paramiko" />
+          <option value="packaging.config4packaging.google" />
+          <option value="packaging.config4packaging.google_auth_oauthlib" />
+          <option value="packaging.config4packaging.googleapiclient" />
+          <option value="screeninfo" />
+          <option value="pyzipper" />
+          <option value="backend.project.misc.customFunctions.custom_functions" />
+          <option value="config.__version__" />
+          <option value="widgets.managementPanel.managementPanel.MAINGUI.backup_image" />
+          <option value="widgets.managementPanel.managementPanel.MAINGUI.replace_image" />
+          <option value="widgets.managementPanel.managementPanel.MAINGUI.delete_image" />
+          <option value="widgets.managementPanel.managementPanel.MAINGUI.empty_image" />
+          <option value="widgets.managementPanel.managementPanel.MAINGUI.history_image" />
+          <option value="widgets.managementPanel.managementPanel.MAINGUI.custom_f_image" />
+          <option value="widgets.managementPanel.managementPanel.MAINGUI.project_image" />
+          <option value="widgets.managementPanel.managementPanel.MAINGUI.description_image" />
+          <option value="widgets.Pmw.EntryField.EntryField.bind" />
+          <option value="widgets.Pmw.EntryField.EntryField.grid" />
+          <option value="widgets.Pmw.EntryField.EntryField.insert" />
+          <option value="widgets.managementPanel.managementPanel.MAINGUI.directory_image" />
+          <option value="utils.licence_generator.widgets.EntryField.EntryField.insert" />
+          <option value="tkinter.ttk.Frame.am_canvas" />
+          <option value="pythoncom" />
+          <option value="wmi" />
+        </list>
+      </option>
+    </inspection_tool>
+  </profile>
+</component>
