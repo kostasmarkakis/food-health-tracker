@@ -51,7 +51,7 @@
     <button class="tab" data-tab="add">+ Add Food</button>
   </nav>
 
-  <!-- Dashboard View (Preserved) -->
+  <!-- Dashboard View -->
   <main id="tab-dashboard" class="tab-content active">
     <div class="kpi-grid">
       <div class="card kpi">
@@ -120,7 +120,7 @@
     </div>
   </main>
 
-  <!-- Catalog View (Editable fields & single Quantities & Freq button live here) -->
+  <!-- Catalog View -->
   <main id="tab-catalog" class="tab-content">
     <div id="catalogLayout" class="catalog-layout">
       <aside class="card filter-sidebar">
@@ -252,14 +252,14 @@
             <label class="col-toggle"><input type="checkbox" data-col="impact" checked /> Dietary Impact</label>
           </div>
           <div class="column-group-toggles">
-            <button type="button" id="toggleQuantitiesGroupBtn" class="col-toggle-btn" aria-pressed="false">
+            <button type="button" id="toggleQuantitiesGroupBtn" class="col-toggle-btn" data-col="quantities" aria-pressed="false">
               Quantities &amp; Freq
             </button>
             <label class="col-toggle col-toggle-group">
-              <input type="checkbox" id="toggleNutrientsGroup" /> Nutrients
+              <input type="checkbox" id="toggleNutrientsGroup" data-col="nutrients" /> Nutrients
             </label>
             <label class="col-toggle col-toggle-group">
-              <input type="checkbox" id="toggleEnergyGroup" /> Energy
+              <input type="checkbox" id="toggleEnergyGroup" data-col="energy" /> Energy
             </label>
           </div>
         </div>
