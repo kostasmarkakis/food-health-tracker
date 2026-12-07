@@ -62,6 +62,7 @@ let photoMap = loadPhotoMap();
 let tokenClient = null;
 let accessToken = null;
 let foods = [];
+let lookupByName = new Map();
 let editingRowNumber = null;
 let savingRowNumber = null;
 let selectedFoodName = null;
@@ -88,6 +89,11 @@ let syncingTopScroll = false;
 let syncingTableScroll = false;
 
 const el = (id) => document.getElementById(id);
+
+function setText(id, text) {
+  const node = el(id);
+  if (node) node.textContent = String(text ?? "");
+}
 
 function loadConfig() {
   try {
@@ -234,16 +240,62 @@ function computeHealthScore(nutri, yuka, off, epi) {
   return Number((0.2 * nScore + 0.3 * y + 0.2 * o + 0.3 * e).toFixed(2));
 }
 
+function scoreBadgeClass(score) {
+  const n = Number(score);
+  if (!Number.isFinite(n) || n < 50) return "badge-low";
+  if (n < 70) return "badge-mid";
+  if (n < 90) return "badge-blue";
+  return "badge-green";
+}
+
+function kpiTierClass(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return "tier-muted";
+  if (n < 50) return "tier-low";
+  if (n < 70) return "tier-mid";
+  if (n < 90) return "tier-blue";
+  return "tier-green";
+}
+
+function servingsTierClass(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return "tier-muted";
+  return n < 5 ? "tier-low" : "tier-green";
+}
+
+function getBandColorClass(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return "";
+  if (n < 50) return "band-purple";
+  if (n < 75) return "band-red";
+  if (n < 100) return "band-orange";
+  if (n <= 110) return "band-blue";
+  return "band-green";
+}
+
+function setKpiValue(id, value, formattedText, tierClass = null) {
+  const node = el(id);
+  if (!node) return;
+  node.classList.remove("tier-green", "tier-blue", "tier-mid", "tier-low", "tier-muted");
+  if (value === null || value === undefined || !Number.isFinite(Number(value))) {
+    node.textContent = "—";
+    if (tierClass !== null) node.classList.add("tier-muted");
+    return;
+  }
+  node.textContent = formattedText;
+  if (tierClass) node.classList.add(tierClass);
+}
+
 function updatePreviewScore() {
   const nutri = el("fNutri").value;
   const yuka = el("fYuka").value;
   const off = el("fOff").value;
   const epi = el("fEpi").value;
   if (yuka === "" && off === "" && epi === "") {
-    el("previewScore").textContent = "—";
+    setText("previewScore", "—");
     return;
   }
-  el("previewScore").textContent = computeHealthScore(nutri, yuka, off, epi).toFixed(2);
+  setText("previewScore", computeHealthScore(nutri, yuka, off, epi).toFixed(2));
 }
 
 function updateSaltToSodiumHint() {
@@ -261,6 +313,9 @@ function initTabs() {
       document.querySelectorAll(".tab-content").forEach((s) => s.classList.remove("active"));
       btn.classList.add("active");
       el(`tab-${btn.dataset.tab}`).classList.add("active");
+      if (btn.dataset.tab === "catalog") {
+        renderCatalog();
+      }
     });
   });
 }
@@ -285,7 +340,7 @@ function initSettings() {
     drivePrefixCache.clear();
     setupGoogleAuth();
     el("settingsPanel").classList.add("hidden");
-    el("syncStatus").textContent = "Settings saved";
+    setText("syncStatus", "Settings saved");
     if (accessToken) {
       fetchSheetData();
     }
@@ -303,12 +358,12 @@ function setupGoogleAuth() {
     scope: SCOPES,
     callback: (resp) => {
       if (resp.error) {
-        el("syncStatus").textContent = `Auth error: ${resp.error}`;
+        setText("syncStatus", `Auth error: ${resp.error}`);
         return;
       }
       accessToken = resp.access_token;
-      el("authBtn").textContent = "Connected ✓";
-      el("syncStatus").textContent = `Connected to "${config.sheetName}"`;
+      setText("authBtn", "Connected ✓");
+      setText("syncStatus", `Connected to "${config.sheetName}"`);
       fetchSheetData();
     }
   });
@@ -328,12 +383,12 @@ function ensureAuth(interactive = true) {
     tokenClient.callback = (resp) => {
       tokenClient.callback = prevCallback;
       if (resp.error) {
-        el("syncStatus").textContent = `Auth error: ${resp.error}`;
+        setText("syncStatus", `Auth error: ${resp.error}`);
         return reject(new Error(resp.error));
       }
       accessToken = resp.access_token;
-      el("authBtn").textContent = "Connected ✓";
-      el("syncStatus").textContent = `Connected to "${config.sheetName}"`;
+      setText("authBtn", "Connected ✓");
+      setText("syncStatus", `Connected to "${config.sheetName}"`);
       resolve(accessToken);
     };
     tokenClient.requestAccessToken({ prompt: interactive ? "consent" : "" });
@@ -506,22 +561,6 @@ function buildFoodExtraMaps(rows) {
   return byName;
 }
 
-function getScoreTierClass(score, isGuardrail = false) {
-  if (score === null || score === undefined || !Number.isFinite(score)) return "";
-  if (isGuardrail) {
-    if (score >= 110) return "tier-green";
-    if (score >= 100) return "tier-blue";
-    if (score >= 75) return "tier-orange";
-    if (score >= 50) return "tier-red";
-    return "tier-purple";
-  }
-  if (score < 50) return "tier-purple";
-  if (score < 75) return "tier-red";
-  if (score < 100) return "tier-orange";
-  if (score <= 110) return "tier-blue";
-  return "tier-green";
-}
-
 function parseBreakdownRows(rows, labelCandidates, scoreCandidates, extraMetaBuilder) {
   if (!rows || rows.length < 2) return [];
   const headers = rows[0].map(normalizeHeader);
@@ -553,7 +592,7 @@ function renderBreakdownPanel(panelType) {
   const isOpen = Boolean(activeBreakdownPanels[panelType]);
 
   panelEl.classList.toggle("hidden", !isOpen);
-  cardEl.classList.toggle("expanded", isOpen);
+  cardEl.classList.toggle("is-active", isOpen);
   cardEl.setAttribute("aria-expanded", String(isOpen));
 
   if (!isOpen) return;
@@ -565,15 +604,15 @@ function renderBreakdownPanel(panelType) {
 
   listEl.innerHTML = items
     .map((item) => {
-      const tierClass = getScoreTierClass(item.score, !isCoverage);
+      const bandClass = getBandColorClass(item.score);
       const formattedVal = `${Number(item.score.toFixed(1))}%`;
       return `
-        <div class="breakdown-item ${tierClass}">
-          <div class="breakdown-item-head">
-            <span class="breakdown-name">${escapeHtml(item.name)}</span>
-            <span class="breakdown-score ${tierClass}">${formattedVal}</span>
+        <div class="breakdown-item ${bandClass}">
+          <div>
+            <div class="breakdown-title">${escapeHtml(item.name)}</div>
+            ${item.meta ? `<div class="breakdown-sub">${escapeHtml(item.meta)}</div>` : ""}
           </div>
-          ${item.meta ? `<span class="breakdown-meta">${escapeHtml(item.meta)}</span>` : ""}
+          <div class="breakdown-metric ${bandClass}">${formattedVal}</div>
         </div>
       `;
     })
@@ -587,12 +626,12 @@ function toggleBreakdownPanel(panelType) {
 
 async function fetchSheetData() {
   try {
-    el("syncStatus").textContent = "Syncing...";
+    setText("syncStatus", "Syncing...");
     const sheetA1 = `'${config.sheetName.replace(/'/g, "''")}'!A1:Z200`;
-    const data = await sheetsApiRequest(`/values/${encodeURIComponent(sheetA1)}`);
+    const data = await sheetsApiRequest(`/values/${encodeURIComponent(sheetA1)}?valueRenderOption=UNFORMATTED_VALUE`);
     const rows = data.values || [];
     if (!rows.length) {
-      el("syncStatus").textContent = "Sheet is empty";
+      setText("syncStatus", "Sheet is empty");
       return;
     }
 
@@ -623,11 +662,15 @@ async function fetchSheetData() {
       energyColIndices[f.key] = findColIndex(headers, f.aliases);
     });
 
+    lookupByName = new Map();
     let extraByName = new Map();
+    let avgNutrientFromTab = null;
+    let avgGuardrailFromTab = null;
+
     try {
       const [nutrientsRes, guardrailsRes] = await Promise.all([
-        sheetsApiRequest(`/values/${encodeURIComponent("Nutrients!A1:Z100")}`).catch(() => ({ values: [] })),
-        sheetsApiRequest(`/values/${encodeURIComponent("Guardrails!A1:Z100")}`).catch(() => ({ values: [] }))
+        sheetsApiRequest(`/values/${encodeURIComponent("Nutrients!A1:Z100")}?valueRenderOption=UNFORMATTED_VALUE`).catch(() => ({ values: [] })),
+        sheetsApiRequest(`/values/${encodeURIComponent("Guardrails!A1:Z100")}?valueRenderOption=UNFORMATTED_VALUE`).catch(() => ({ values: [] }))
       ]);
 
       const nRows = nutrientsRes.values || [];
@@ -672,12 +715,10 @@ async function fetchSheetData() {
       const nVals = [...nMap.values()];
       const gVals = [...gMap.values()];
       if (nVals.length) {
-        const avgN = nVals.reduce((a, b) => a + b, 0) / nVals.length;
-        el("nutrientCompletenessScore").textContent = `${avgN.toFixed(1)}%`;
+        avgNutrientFromTab = nVals.reduce((a, b) => a + b, 0) / nVals.length;
       }
       if (gVals.length) {
-        const avgG = gVals.reduce((a, b) => a + b, 0) / gVals.length;
-        el("guardrailScore").textContent = `${avgG.toFixed(1)}%`;
+        avgGuardrailFromTab = gVals.reduce((a, b) => a + b, 0) / gVals.length;
       }
     } catch {
       // Optional secondary tabs
@@ -740,7 +781,7 @@ async function fetchSheetData() {
       });
     }
 
-    renderDashboard(rows);
+    renderDashboard(rows, avgNutrientFromTab, avgGuardrailFromTab);
     renderCatalog();
     if (activeBreakdownPanels.coverage) renderBreakdownPanel("coverage");
     if (activeBreakdownPanels.guardrail) renderBreakdownPanel("guardrail");
@@ -754,33 +795,55 @@ async function fetchSheetData() {
       }
     }
 
-    el("syncStatus").textContent = `Synced ${foods.length} items • ${new Date().toLocaleTimeString()}`;
+    setText("syncStatus", `Synced ${foods.length} items • ${new Date().toLocaleTimeString()}`);
   } catch (err) {
-    el("syncStatus").textContent = err.message;
+    setText("syncStatus", err.message);
   }
 }
 
-function renderDashboard(rows) {
-  el("totalItems").textContent = String(foods.length);
-  el("foodCount").textContent = String(foods.length);
+function renderDashboard(rows = [], avgNutrientFromTab = null, avgGuardrailFromTab = null) {
+  setText("totalItems", String(foods.length));
+  setText("foodCount", String(foods.length));
 
   const avgHealth = foods.length
-    ? (foods.reduce((sum, f) => sum + f.healthScore, 0) / foods.length).toFixed(1)
-    : "—";
-  el("overallHealthScore").textContent = avgHealth;
-  el("foodQualityScore").textContent = avgHealth;
+    ? foods.reduce((sum, f) => sum + (Number(f.healthScore) || 0), 0) / foods.length
+    : null;
+  setKpiValue("overallHealthScore", avgHealth, avgHealth !== null ? avgHealth.toFixed(1) : "—", kpiTierClass(avgHealth));
+  setKpiValue("foodQualityScore", avgHealth, avgHealth !== null ? avgHealth.toFixed(1) : "—", kpiTierClass(avgHealth));
 
-  const totalWeeklyFreq = foods.reduce((sum, f) => sum + (f.freq || 0), 0);
-  el("servingsPerDay").textContent = totalWeeklyFreq ? (totalWeeklyFreq / 7).toFixed(1) : "—";
+  const totalWeeklyFreq = foods.reduce((sum, f) => sum + (Number(f.freq) || 0), 0);
+  const servingsPerDay = foods.length ? totalWeeklyFreq / 7 : null;
+  setKpiValue(
+    "servingsPerDay",
+    servingsPerDay,
+    servingsPerDay !== null ? servingsPerDay.toFixed(1) : "—",
+    servingsTierClass(servingsPerDay)
+  );
 
-  for (let r = 1; r <= Math.min(rows.length, 6); r++) {
+  let nutrientScore = avgNutrientFromTab;
+  let guardrailScore = avgGuardrailFromTab;
+
+  for (let r = 1; r <= Math.min(rows.length, 8); r++) {
     const label = String(rows[r]?.[12] || "").toLowerCase();
-    const val = rows[r]?.[13];
-    if (val !== undefined && val !== "") {
-      if (label.includes("nutrient")) el("nutrientCompletenessScore").textContent = val;
-      if (label.includes("guardrail")) el("guardrailScore").textContent = val;
+    const val = parseNum(rows[r]?.[13], null);
+    if (val !== null) {
+      if (label.includes("nutrient") && nutrientScore === null) nutrientScore = val;
+      if (label.includes("guardrail") && guardrailScore === null) guardrailScore = val;
     }
   }
+
+  setKpiValue(
+    "nutrientCompletenessScore",
+    nutrientScore,
+    nutrientScore !== null ? `${nutrientScore.toFixed(1)}%` : "—",
+    kpiTierClass(nutrientScore)
+  );
+  setKpiValue(
+    "guardrailScore",
+    guardrailScore,
+    guardrailScore !== null ? `${guardrailScore.toFixed(1)}%` : "—",
+    kpiTierClass(guardrailScore)
+  );
 
   renderTopDrivers();
 }
@@ -794,16 +857,21 @@ function renderTopDrivers() {
     .sort((a, b) => ((metric === "healthScore" ? a.healthScore : a.impact) - (metric === "healthScore" ? b.healthScore : b.impact)) * factor)
     .slice(0, 10);
 
-  el("topFoodsList").innerHTML = top10.length
+  const listNode = el("topFoodsList");
+  if (!listNode) return;
+
+  listNode.innerHTML = top10.length
     ? top10
         .map((f, idx) => {
-          const metricText = metric === "healthScore"
-            ? `Health: <strong>${f.healthScore.toFixed(1)}</strong>`
-            : `Impact: <strong>${f.impact.toFixed(2)}</strong>`;
+          const impactVal = Number(f.impact) || 0;
+          const badgeVal = metric === "healthScore" ? Number(f.healthScore) || 0 : impactVal;
           return `
-            <div class="list-item">
-              <span><strong>#${idx + 1}</strong> ${escapeHtml(f.name)} <span class="badge">${escapeHtml(f.nutri)}</span></span>
-              <span>${metricText} • Health ${f.healthScore.toFixed(1)}</span>
+            <div class="food-item">
+              <div>
+                <strong>#${idx + 1} ${escapeHtml(f.name)}</strong>
+                <div class="food-meta">Nutri ${escapeHtml(f.nutri)} • Yuka ${f.yuka} • OFF ${f.off} • Epi ${f.epi}${f.weeklyGrams ? ` • ${Number(f.weeklyGrams).toFixed(1)}g/wk` : ""}</div>
+              </div>
+              <span class="badge ${scoreBadgeClass(badgeVal)}" title="${metric === "healthScore" ? "Health Score" : "Dietary Impact"}">${badgeVal.toFixed(1)}</span>
             </div>
           `;
         })
@@ -838,10 +906,10 @@ function getVisibleColumns() {
   }
   cols.push(...CORE_COLUMNS.filter((c) => activeSet.has(c.key)));
   if (columnPrefs.showNutrientsGroup) {
-    cols.push(...NUTRIENT_COLUMNS.map((c) => ({ ...c, sortable: false, editable: false, isExtra: true })));
+    cols.push(...NUTRIENT_COLUMNS.map((c) => ({ ...c, sortable: true, editable: false, isExtra: true })));
   }
   if (columnPrefs.showEnergyGroup) {
-    cols.push(...ENERGY_COLUMNS.map((c) => ({ ...c, sortable: false, editable: false, isExtra: true })));
+    cols.push(...ENERGY_COLUMNS.map((c) => ({ ...c, sortable: true, editable: false, isExtra: true })));
   }
   return cols;
 }
@@ -888,7 +956,7 @@ function updateFilterBadges(filters) {
 
 function getSortLabel(key) {
   if (key === "name") return "Product Name";
-  const allCols = [...QUANTITY_GROUP_COLUMNS, ...CORE_COLUMNS];
+  const allCols = [...QUANTITY_GROUP_COLUMNS, ...CORE_COLUMNS, ...NUTRIENT_COLUMNS, ...ENERGY_COLUMNS];
   const found = allCols.find((c) => c.key === key);
   return found ? found.label : "Health Score";
 }
@@ -929,14 +997,15 @@ function getFoodSortValue(food, key) {
       return food.healthScore ?? -Infinity;
     case "impact":
       return food.impact ?? -Infinity;
-    default:
-      return food.healthScore ?? -Infinity;
+    default: {
+      const mVal = food.metrics?.[key];
+      return mVal !== undefined && mVal !== null && Number.isFinite(Number(mVal)) ? Number(mVal) : -Infinity;
+    }
   }
 }
 
 function renderColumnCell(food, col) {
   const isEditing = editingRowNumber === food.rowNumber;
-  const isSaving = savingRowNumber === food.rowNumber;
 
   if (isEditing && col.editable) {
     if (col.key === "qtyLabel") {
@@ -989,7 +1058,7 @@ function renderColumnCell(food, col) {
     case "epi":
       return `<td>${escapeHtml(String(food.epi))}</td>`;
     case "healthScore":
-      return `<td class="readonly-cell"><strong>${food.healthScore.toFixed(1)}</strong></td>`;
+      return `<td class="readonly-cell"><span class="badge ${scoreBadgeClass(food.healthScore)}">${food.healthScore.toFixed(1)}</span></td>`;
     case "impact":
       return `<td class="readonly-cell">${food.impact.toFixed(2)}</td>`;
     default: {
@@ -1021,6 +1090,13 @@ function syncTopScrollbar() {
 
 function renderCatalog() {
   syncColumnControls();
+
+  const visibleCols = getVisibleColumns();
+  const visibleKeys = new Set(["name", ...visibleCols.map((c) => c.key)]);
+  if (!visibleKeys.has(sortState.key)) {
+    sortState.key = "healthScore";
+  }
+
   syncSortUi();
 
   const q = (el("searchInput")?.value || "").trim().toLowerCase();
@@ -1035,7 +1111,6 @@ function renderCatalog() {
 
   updateFilterBadges(filters);
 
-  const visibleCols = getVisibleColumns();
   const filtered = foods.filter((f) => {
     const matchesSearch = !q || f.name.toLowerCase().includes(q);
     const matchesNutri = filters.nutri === "ALL" || f.nutri === filters.nutri;
@@ -1060,9 +1135,7 @@ function renderCatalog() {
     return (va - vb) * dirFactor;
   });
 
-  if (el("filteredCount")) {
-    el("filteredCount").textContent = `Showing ${sorted.length} of ${foods.length} foods`;
-  }
+  setText("filteredCount", `Showing ${sorted.length} of ${foods.length} foods`);
 
   if (!sorted.length) {
     el("foodList").innerHTML = `<p class="hint">No matching foods found.</p>`;
@@ -1080,15 +1153,8 @@ function renderCatalog() {
     ${visibleCols
       .map((c) => {
         const isSorted = c.sortable && sortState.key === c.key;
-        const cls = [
-          c.sortable ? "sortable-col" : "",
-          isSorted ? "sorted-col" : ""
-        ]
-          .filter(Boolean)
-          .join(" ");
-        const indicator = c.sortable
-          ? `<span class="sort-indicator">${isSorted ? arrow : "↕"}</span>`
-          : "";
+        const cls = [c.sortable ? "sortable-col" : "", isSorted ? "sorted-col" : ""].filter(Boolean).join(" ");
+        const indicator = c.sortable ? `<span class="sort-indicator">${isSorted ? arrow : "↕"}</span>` : "";
         return `<th class="${cls}" ${c.sortable ? `data-sort-key="${escapeAttr(c.key)}"` : ""}>${escapeHtml(c.label)}${indicator}</th>`;
       })
       .join("")}
@@ -1161,10 +1227,9 @@ async function saveRowEdits(rowNumber) {
   const food = foods.find((item) => item.rowNumber === rowNumber);
   if (!food) return;
 
-  const rowEl = el("foodList").querySelector(`tr[data-food-name="${CSS.escape(food.name)}"]`) ||
-    Array.from(el("foodList").querySelectorAll("tr")).find((tr) =>
-      tr.querySelector(`[data-row="${rowNumber}"]`)
-    );
+  const rowEl = Array.from(el("foodList").querySelectorAll("tr")).find((tr) =>
+    tr.querySelector(`[data-row="${rowNumber}"]`)
+  );
   if (!rowEl) return;
 
   const nameInput = rowEl.querySelector('[data-edit-field="name"]');
@@ -1178,7 +1243,7 @@ async function saveRowEdits(rowNumber) {
 
   const updatedName = (nameInput ? nameInput.value : food.name).trim();
   if (!updatedName) {
-    el("syncStatus").textContent = "Product Name cannot be empty.";
+    setText("syncStatus", "Product Name cannot be empty.");
     return;
   }
 
@@ -1192,7 +1257,7 @@ async function saveRowEdits(rowNumber) {
 
   try {
     savingRowNumber = rowNumber;
-    el("syncStatus").textContent = `Saving "${updatedName}"...`;
+    setText("syncStatus", `Saving "${updatedName}"...`);
     renderCatalog();
 
     const sheetEscaped = `'${config.sheetName.replace(/'/g, "''")}'`;
@@ -1248,7 +1313,7 @@ async function saveRowEdits(rowNumber) {
     await fetchSheetData();
   } catch (err) {
     savingRowNumber = null;
-    el("syncStatus").textContent = `Save failed: ${err.message}`;
+    setText("syncStatus", `Save failed: ${err.message}`);
     renderCatalog();
   }
 }
@@ -1352,14 +1417,15 @@ async function renderDetailPanel(food) {
   el("catalogLayout").classList.add("has-detail");
   el("productDetailPanel").classList.remove("hidden");
 
-  el("detailProductName").textContent = food.name;
-  el("detailSubMeta").textContent = `Row ${food.rowNumber} • Nutri ${food.nutri} • Health ${food.healthScore.toFixed(1)}`;
+  setText("detailProductName", food.name);
+  setText("detailSubMeta", `Row ${food.rowNumber} • Nutri ${food.nutri} • Health ${food.healthScore.toFixed(1)}`);
 
   const manualList = getManualPhotosForFood(food.name);
   el("detailPhotoUrlInput").value = manualList[manualList.length - 1] || "";
-  el("detailPhotoStatus").textContent = manualList.length
-    ? `${manualList.length} saved photo(s) for this item.`
-    : "Checking Drive / local photos...";
+  setText(
+    "detailPhotoStatus",
+    manualList.length ? `${manualList.length} saved photo(s) for this item.` : "Checking Drive / local photos..."
+  );
 
   const manualEntries = manualList.map((raw, idx) => ({
     src: resolvePhotoUrl(raw),
@@ -1380,12 +1446,15 @@ async function renderDetailPanel(food) {
     });
     renderGalleryViewer(merged, food.name);
     if (merged.length) {
-      el("detailPhotoStatus").textContent = `${merged.length} photo(s) available (${manualEntries.length} saved, ${driveMatches.length} from Drive).`;
+      setText(
+        "detailPhotoStatus",
+        `${merged.length} photo(s) available (${manualEntries.length} saved, ${driveMatches.length} from Drive).`
+      );
     } else {
-      el("detailPhotoStatus").textContent = `No matching files found for "${toSlugPrefix(food.name)}-1...".`;
+      setText("detailPhotoStatus", `No matching files found for "${toSlugPrefix(food.name)}-1...".`);
     }
   } else if (!manualEntries.length) {
-    el("detailPhotoStatus").textContent = "Add a photo URL/upload or sign in to load Drive images.";
+    setText("detailPhotoStatus", "Add a photo URL/upload or sign in to load Drive images.");
   }
 
   const infoRows = [
@@ -1533,7 +1602,7 @@ async function handleAddFood(e) {
       sodium: computedSodiumMg
     };
 
-    el("offStatus").textContent = "Saving to Google Sheet...";
+    setText("offStatus", "Saving to Google Sheet...");
 
     const sheetEscaped = `'${config.sheetName.replace(/'/g, "''")}'`;
     const headerRes = await sheetsApiRequest(`/values/${encodeURIComponent(`${sheetEscaped}!A1:Z1`)}`);
@@ -1591,10 +1660,10 @@ async function handleAddFood(e) {
     el("fEpi").value = "50";
     updateSaltToSodiumHint();
     updatePreviewScore();
-    el("offStatus").textContent = `Saved "${name}" to ${config.sheetName}!`;
+    setText("offStatus", `Saved "${name}" to ${config.sheetName}!`);
     await fetchSheetData();
   } catch (err) {
-    el("offStatus").textContent = err.message;
+    setText("offStatus", err.message);
   }
 }
 
@@ -1612,11 +1681,11 @@ function estimateYukaFromOff(product, offScore) {
 }
 
 async function lookupBarcode(code) {
-  el("offStatus").textContent = `Looking up barcode ${code} on Open Food Facts...`;
+  setText("offStatus", `Looking up barcode ${code} on Open Food Facts...`);
   const res = await fetch(`https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(code)}.json`);
   const data = await res.json();
   if (data.status !== 1 || !data.product) {
-    el("offStatus").textContent = `Product not found for barcode ${code}. Enter details manually.`;
+    setText("offStatus", `Product not found for barcode ${code}. Enter details manually.`);
     return;
   }
   const p = data.product;
@@ -1668,12 +1737,12 @@ async function lookupBarcode(code) {
 
   updateSaltToSodiumHint();
   updatePreviewScore();
-  el("offStatus").textContent = `Loaded "${el("fName").value}" from Open Food Facts.`;
+  setText("offStatus", `Loaded "${el("fName").value}" from Open Food Facts.`);
 }
 
 async function startScanner() {
   if (!window.Html5Qrcode) {
-    el("offStatus").textContent = "Barcode scanner library failed to load.";
+    setText("offStatus", "Barcode scanner library failed to load.");
     return;
   }
   el("reader").classList.remove("hidden");
@@ -1730,10 +1799,13 @@ function initEventListeners() {
   document.querySelectorAll(".breakdown-close-btn").forEach((btn) => {
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
-      const panelType = btn.dataset.closePanel;
-      if (panelType) {
-        activeBreakdownPanels[panelType] = false;
-        renderBreakdownPanel(panelType);
+      const targetId = btn.dataset.closePanel;
+      if (targetId === "coverageRatioPanel") {
+        activeBreakdownPanels.coverage = false;
+        renderBreakdownPanel("coverage");
+      } else if (targetId === "guardrailAdherencePanel") {
+        activeBreakdownPanels.guardrail = false;
+        renderBreakdownPanel("guardrail");
       }
     });
   });
@@ -1873,7 +1945,7 @@ function initEventListeners() {
     if (!selectedFoodName) return;
     const url = el("detailPhotoUrlInput").value.trim();
     if (!url) {
-      el("detailPhotoStatus").textContent = "Enter a photo URL or Google Drive link first.";
+      setText("detailPhotoStatus", "Enter a photo URL or Google Drive link first.");
       return;
     }
     const existing = getManualPhotosForFood(selectedFoodName);
@@ -1902,7 +1974,7 @@ function initEventListeners() {
     if (!selectedFoodName) return;
     const existing = getManualPhotosForFood(selectedFoodName);
     if (!existing.length) {
-      el("detailPhotoStatus").textContent = "No saved photo to remove.";
+      setText("detailPhotoStatus", "No saved photo to remove.");
       return;
     }
     const filtered = existing.filter((_, idx) => idx !== activeGalleryIndex);
@@ -1954,7 +2026,7 @@ function initEventListeners() {
 
   el("addFoodForm").addEventListener("submit", handleAddFood);
   el("scanBarcodeBtn").addEventListener("click", () => startScanner().catch((err) => {
-    el("offStatus").textContent = err.message;
+    setText("offStatus", err.message);
   }));
   el("stopScanBtn").addEventListener("click", stopScanner);
 }
@@ -1966,6 +2038,7 @@ window.addEventListener("DOMContentLoaded", () => {
   syncColumnControls();
   updateSaltToSodiumHint();
   updatePreviewScore();
+  renderDashboard();
   renderCatalog();
   setupGoogleAuth();
   if (config.clientId) {

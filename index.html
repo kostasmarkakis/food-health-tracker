@@ -6,7 +6,7 @@
   <title>Food Health Tracker</title>
   <link rel="manifest" href="manifest.json" />
   <meta name="theme-color" content="#16a34a" />
-  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="styles.css" />
   <script src="https://accounts.google.com/gsi/client" async defer></script>
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
 </head>
@@ -51,7 +51,7 @@
     <button class="tab" data-tab="add">+ Add Food</button>
   </nav>
 
-  <!-- Dashboard View -->
+  <!-- Dashboard View (Preserved) -->
   <main id="tab-dashboard" class="tab-content active">
     <div class="kpi-grid">
       <div class="card kpi">
@@ -62,16 +62,18 @@
         <span class="kpi-label">Food Quality Score</span>
         <strong id="foodQualityScore" class="kpi-value">—</strong>
       </div>
-      <div id="nutrientKpiCard" class="card kpi kpi-interactive" role="button" tabindex="0" aria-expanded="false" title="Click to toggle Coverage Ratio breakdown">
+      <div id="nutrientKpiCard" class="card kpi kpi-interactive" role="button" tabindex="0" aria-expanded="false" aria-controls="coverageRatioPanel">
         <span class="kpi-label">Nutrient Completeness</span>
         <strong id="nutrientCompletenessScore" class="kpi-value">—</strong>
+        <span class="kpi-subhint">Click for Coverage Ratio ▾</span>
       </div>
-      <div id="guardrailKpiCard" class="card kpi kpi-interactive" role="button" tabindex="0" aria-expanded="false" title="Click to toggle Guardrail Adherence breakdown">
+      <div id="guardrailKpiCard" class="card kpi kpi-interactive" role="button" tabindex="0" aria-expanded="false" aria-controls="guardrailAdherencePanel">
         <span class="kpi-label">Guardrail Score</span>
         <strong id="guardrailScore" class="kpi-value">—</strong>
+        <span class="kpi-subhint">Click for Adherence Scores ▾</span>
       </div>
       <div class="card kpi">
-        <span class="kpi-label">Servings / Day</span>
+        <span class="kpi-label">Servings / day</span>
         <strong id="servingsPerDay" class="kpi-value">—</strong>
       </div>
       <div class="card kpi">
@@ -80,26 +82,24 @@
       </div>
     </div>
 
-    <!-- Expandable Coverage Ratio Breakdown Panel -->
-    <section id="coverageRatioPanel" class="card breakdown-panel hidden" aria-label="Nutrient Coverage Ratio Breakdown">
+    <section id="coverageRatioPanel" class="card breakdown-panel hidden" aria-label="Nutrient Coverage Ratio">
       <div class="card-header">
         <div>
-          <h2>Coverage Ratio by Nutrient</h2>
-          <p class="subtitle">Weekly intake vs. weekly target (%)</p>
+          <h2>Coverage Ratio Breakdown (Nutrients)</h2>
+          <p class="hint" style="margin-bottom:0;">Weekly intake vs. target (Weekly Total ÷ Weekly Target)</p>
         </div>
-        <button type="button" class="btn btn-ghost breakdown-close-btn" data-close-panel="coverage" title="Close">✕</button>
+        <button type="button" class="btn btn-ghost breakdown-close-btn" data-close-panel="coverageRatioPanel">✕</button>
       </div>
       <div id="coverageRatioList" class="breakdown-grid"></div>
     </section>
 
-    <!-- Expandable Guardrail Adherence Breakdown Panel -->
-    <section id="guardrailAdherencePanel" class="card breakdown-panel hidden" aria-label="Guardrail Adherence Score Breakdown">
+    <section id="guardrailAdherencePanel" class="card breakdown-panel hidden" aria-label="Guardrail Adherence Score">
       <div class="card-header">
         <div>
-          <h2>Guardrail Adherence Score</h2>
-          <p class="subtitle">Weekly intake vs. weekly guardrail limit</p>
+          <h2>Guardrail Adherence Score (Guardrails)</h2>
+          <p class="hint" style="margin-bottom:0;">Adherence score (0–100) &amp; weekly intake vs. reference limit</p>
         </div>
-        <button type="button" class="btn btn-ghost breakdown-close-btn" data-close-panel="guardrail" title="Close">✕</button>
+        <button type="button" class="btn btn-ghost breakdown-close-btn" data-close-panel="guardrailAdherencePanel">✕</button>
       </div>
       <div id="guardrailAdherenceList" class="breakdown-grid"></div>
     </section>
@@ -120,7 +120,7 @@
     </div>
   </main>
 
-  <!-- Catalog View -->
+  <!-- Catalog View (Editable fields & single Quantities & Freq button live here) -->
   <main id="tab-catalog" class="tab-content">
     <div id="catalogLayout" class="catalog-layout">
       <aside class="card filter-sidebar">
@@ -240,7 +240,7 @@
       <div class="catalog-main">
         <div class="card">
           <div class="catalog-options-header">
-            <span class="filter-label">Visible Columns &amp; Editing</span>
+            <span class="filter-label">Visible Columns</span>
             <span id="filteredCount" class="subtitle"></span>
           </div>
           <div id="columnToggles" class="column-toggles">
@@ -261,7 +261,6 @@
             <label class="col-toggle col-toggle-group">
               <input type="checkbox" id="toggleEnergyGroup" /> Energy
             </label>
-            <span class="hint">Nutrients, energy &amp; calculated scores stay read-only.</span>
           </div>
         </div>
 

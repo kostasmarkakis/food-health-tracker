@@ -7,6 +7,7 @@
   --primary: #16a34a;
   --primary-hover: #15803d;
   --secondary: #0284c7;
+  --accent: #10b981;
   --border: #334155;
   --radius: 12px;
 }
@@ -233,16 +234,24 @@ select {
 
 .kpi-interactive {
   cursor: pointer;
-  transition: border-color 0.15s ease, transform 0.15s ease;
+  transition: transform 0.12s ease, border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .kpi-interactive:hover {
-  border-color: #64748b;
   transform: translateY(-1px);
+  border-color: var(--surface-alt);
 }
 
-.kpi-interactive.expanded {
-  border-color: var(--secondary);
+.kpi-interactive.is-active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.35);
+}
+
+.kpi-subhint {
+  display: block;
+  margin-top: 4px;
+  font-size: 0.72rem;
+  color: var(--muted);
 }
 
 .kpi-label {
@@ -254,67 +263,79 @@ select {
   font-size: 1.5rem;
 }
 
+.tier-green,
+.band-green {
+  color: #4ade80 !important;
+  border-left-color: #22c55e !important;
+}
+
+.tier-blue,
+.band-blue {
+  color: #60a5fa !important;
+  border-left-color: #3b82f6 !important;
+}
+
+.tier-mid,
+.band-orange {
+  color: #fb923c !important;
+  border-left-color: #f97316 !important;
+}
+
+.tier-low,
+.band-red {
+  color: #f87171 !important;
+  border-left-color: #ef4444 !important;
+}
+
+.band-purple {
+  color: #c084fc !important;
+  border-left-color: #a855f7 !important;
+}
+
+.tier-muted {
+  color: var(--muted);
+}
+
+.breakdown-panel {
+  max-width: 960px;
+  margin-top: 12px;
+}
+
 .breakdown-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(185px, 1fr));
+  grid-template-columns: repeat(3, 1fr);
   gap: 10px;
+  margin-top: 12px;
 }
 
 .breakdown-item {
   background: var(--bg);
   border: 1px solid var(--border);
+  border-left: 4px solid var(--surface-alt);
   border-radius: 10px;
-  padding: 10px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.breakdown-item-head {
+  padding: 11px 12px;
   display: flex;
   justify-content: space-between;
-  align-items: baseline;
-  gap: 8px;
+  align-items: center;
+  gap: 10px;
 }
 
-.breakdown-name {
-  font-size: 0.88rem;
-  font-weight: 600;
-}
-
-.breakdown-score {
-  font-size: 0.95rem;
+.breakdown-title {
+  font-size: 0.85rem;
   font-weight: 700;
+  color: var(--text);
 }
 
-.breakdown-meta {
-  font-size: 0.78rem;
+.breakdown-sub {
+  font-size: 0.74rem;
   color: var(--muted);
+  margin-top: 3px;
 }
 
-.tier-purple {
-  color: #c084fc;
-  border-color: rgba(192, 132, 252, 0.45);
-}
-
-.tier-red {
-  color: #f87171;
-  border-color: rgba(248, 113, 113, 0.45);
-}
-
-.tier-orange {
-  color: #fb923c;
-  border-color: rgba(251, 146, 60, 0.45);
-}
-
-.tier-blue {
-  color: #60a5fa;
-  border-color: rgba(96, 165, 250, 0.45);
-}
-
-.tier-green {
-  color: #4ade80;
-  border-color: rgba(74, 222, 128, 0.45);
+.breakdown-metric {
+  font-size: 0.95rem;
+  font-weight: 800;
+  white-space: nowrap;
 }
 
 .catalog-layout {
@@ -498,7 +519,8 @@ select {
   gap: 8px;
 }
 
-.list-item {
+.list-item,
+.food-item {
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -506,6 +528,13 @@ select {
   background: var(--bg);
   border-radius: 8px;
   border: 1px solid var(--border);
+  gap: 10px;
+}
+
+.food-meta {
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-top: 2px;
 }
 
 .table-wrap {
@@ -563,11 +592,32 @@ th.sorted-col {
 }
 
 .badge {
-  padding: 2px 8px;
+  padding: 4px 9px;
   border-radius: 999px;
   font-weight: 700;
-  font-size: 0.8rem;
+  font-size: 0.82rem;
   background: var(--surface-alt);
+  display: inline-block;
+}
+
+.badge-green {
+  background: rgba(16, 185, 129, 0.2);
+  color: #34d399;
+}
+
+.badge-blue {
+  background: rgba(59, 130, 246, 0.22);
+  color: #60a5fa;
+}
+
+.badge-mid {
+  background: rgba(245, 158, 11, 0.22);
+  color: #fbbf24;
+}
+
+.badge-low {
+  background: rgba(239, 68, 68, 0.22);
+  color: #f87171;
 }
 
 .grid-2 {
@@ -896,6 +946,12 @@ th.sorted-col {
   .detail-panel {
     position: static;
     max-height: none;
+  }
+}
+
+@media (max-width: 760px) {
+  .breakdown-grid {
+    grid-template-columns: 1fr;
   }
 }
 
