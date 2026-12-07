@@ -1156,20 +1156,33 @@ function renderColumnCell(food, colKey) {
 
 function getDetailMetricTone(key, kind, rawValue) {
   const val = Number(rawValue);
-  if (!Number.isFinite(val) || val <= 0) return "";
+  if (!Number.isFinite(val)) return "";
 
   if (kind === "nutrient") {
+    if (val <= 0) return "";
     const entry = WEEKLY_NUTRIENT_TARGETS.find((item) => item.key === key);
     if (!entry || !entry.target) return "";
     return val >= entry.target * 0.15 ? "detail-row-good" : "";
   }
 
   if (kind === "guardrail") {
+    if (val <= 0) return "";
     const entry = WEEKLY_GUARDRAIL_LIMITS.find((item) => item.key === key);
     if (!entry || !entry.limit) return "";
     if (val >= entry.limit * 0.15) return "detail-row-bad";
     if (val >= entry.limit * 0.08) return "detail-row-warn";
     return "";
+  }
+
+  if (key === "healthScore") {
+    if (val >= 70) return "detail-row-good";
+    if (val < 45) return "detail-row-bad";
+    return "detail-row-warn";
+  }
+
+  if (key === "impact") {
+    if (val > 0) return "detail-row-good";
+    if (val < 0) return "detail-row-bad";
   }
 
   return "";

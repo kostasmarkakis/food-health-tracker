@@ -899,16 +899,50 @@ tbody tr[data-food]:hover td {
   white-space: normal;
 }
 
-.detail-row-good td {
+.detail-info-table .inline-input {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.detail-info-table .inline-input-num {
+  width: 96px;
+}
+
+.detail-editable-btn {
+  font-weight: 700;
+}
+
+.detail-row-good td,
+.detail-row-good .detail-editable-btn {
   color: #4ade80;
+  text-decoration-color: rgba(74, 222, 128, 0.5);
 }
 
-.detail-row-warn td {
+.detail-row-warn td,
+.detail-row-warn .detail-editable-btn {
   color: #fbbf24;
+  text-decoration-color: rgba(251, 191, 36, 0.5);
 }
 
-.detail-row-bad td {
+.detail-row-bad td,
+.detail-row-bad .detail-editable-btn {
   color: #f87171;
+  text-decoration-color: rgba(248, 113, 113, 0.5);
+}
+
+.detail-row-good .detail-editable-btn:hover {
+  color: #86efac;
+  text-decoration-color: #86efac;
+}
+
+.detail-row-warn .detail-editable-btn:hover {
+  color: #fde047;
+  text-decoration-color: #fde047;
+}
+
+.detail-row-bad .detail-editable-btn:hover {
+  color: #fca5a5;
+  text-decoration-color: #fca5a5;
 }
 
 .photo-lightbox-backdrop {
