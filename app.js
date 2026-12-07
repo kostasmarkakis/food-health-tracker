@@ -1320,9 +1320,9 @@ function getDetailMetricTone(key, kind, rawValue) {
     const goodThresholds = {
       fiber: 6,        // g / 100g (high fiber)
       protein: 12,     // g / 100g (high protein)
-      potassium: 525,  // mg / 100g
+      potassium: 300,  // mg / 100g (good source, e.g., banana ~358 mg)
       magnesium: 60,   // mg / 100g
-      calcium: 150,    // mg / 100g
+      calcium: 120,    // mg / 100g (source of calcium, e.g., milk ~120 mg)
       iron: 2.5,       // mg / 100g
       vitC: 15,        // mg / 100g
       vitA: 50,        // µg (or sheet unit) / 100g
