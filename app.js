@@ -49,6 +49,27 @@ const ENERGY_COLUMNS = [
   { key: "sodium", label: "Sodium (mg)", aliases: ["sodium", "sodium (mg)", "salt", "salt (g)"] }
 ];
 
+const WEEKLY_NUTRIENT_TARGETS = {
+  fiber: { label: "Fiber", target: 175, unit: "g" },
+  protein: { label: "Protein", target: 540, unit: "g" },
+  potassium: { label: "Potassium", target: 24500, unit: "mg" },
+  magnesium: { label: "Magnesium", target: 2450, unit: "mg" },
+  calcium: { label: "Calcium", target: 7000, unit: "mg" },
+  iron: { label: "Iron", target: 77, unit: "mg" },
+  vitC: { label: "Vitamin C", target: 700, unit: "mg" },
+  vitA: { label: "Vitamin A", target: 5250, unit: "mcg" },
+  vitB12: { label: "Vitamin B12", target: 28, unit: "mcg" }
+};
+
+const WEEKLY_ENERGY_TARGETS = {
+  calories: { label: "Calories", target: 16500, unit: "kcal" },
+  totalFat: { label: "Total Fat", target: 550, unit: "g" },
+  satFat: { label: "Saturated Fat", target: 160, unit: "g" },
+  carbs: { label: "Carbohydrates", target: 1900, unit: "g" },
+  sugars: { label: "Sugars", target: 630, unit: "g" },
+  sodium: { label: "Sodium", target: 14000, unit: "mg" }
+};
+
 const DEFAULT_COLUMN_PREFS = {
   cols: ["nutri", "yuka", "off", "epi", "healthScore", "impact"],
   showQuantitiesGroup: false,
@@ -62,7 +83,6 @@ let photoMap = loadPhotoMap();
 let tokenClient = null;
 let accessToken = null;
 let foods = [];
-let lookupByName = new Map();
 let editingRowNumber = null;
 let savingRowNumber = null;
 let selectedFoodName = null;
@@ -561,19 +581,33 @@ function buildFoodExtraMaps(rows) {
   return byName;
 }
 
-function parseBreakdownRows(rows, labelCandidates, scoreCandidates, extraMetaBuilder) {
+function parseBreakdownRows(rows, labelCandidates, scoreCandidates, extraMetaBuilder, isEnergy = false) {
   if (!rows || rows.length < 2) return [];
   const headers = rows[0].map(normalizeHeader);
   const labelIdx = findColIndex(headers, labelCandidates);
+  if (labelIdx === -1) return [];
+
   const scoreIdx = findColIndex(headers, scoreCandidates);
-  if (labelIdx === -1 || scoreIdx === -1) return [];
+  const intakeIdx = findColIndex(headers, ["weekly intake", "intake", "actual", "weekly total"]);
+  const limitIdx = findColIndex(headers, ["weekly limit", "weekly target", "limit", "target", "goal", "reference"]);
 
   const items = [];
   for (let i = 1; i < rows.length; i++) {
     const name = String(rows[i][labelIdx] || "").trim();
-    const score = parseNum(rows[i][scoreIdx], null);
-    if (!name || score === null) continue;
-    if (/^(overall|total|average|summary|score)$/i.test(name)) continue;
+    if (!name || /^(overall|total|average|summary|score)$/i.test(name)) continue;
+
+    let score = scoreIdx !== -1 ? parseNum(rows[i][scoreIdx], null) : null;
+    if (score === null && intakeIdx !== -1 && limitIdx !== -1) {
+      const intake = parseNum(rows[i][intakeIdx], null);
+      const limit = parseNum(rows[i][limitIdx], null);
+      if (intake !== null && limit && limit > 0) {
+        score = isEnergy
+          ? (intake <= 0 ? 100 : Math.min(100, (limit / intake) * 100))
+          : (intake / limit) * 100;
+      }
+    }
+    if (score === null) continue;
+
     items.push({
       name,
       score,
@@ -598,7 +632,7 @@ function renderBreakdownPanel(panelType) {
   if (!isOpen) return;
 
   if (!items.length) {
-    listEl.innerHTML = `<p class="hint">No breakdown rows found in the ${isCoverage ? "Nutrients" : "Guardrails"} sheet tab.</p>`;
+    listEl.innerHTML = `<p class="hint">No breakdown rows found in the ${isCoverage ? "Nutrients" : "Energy"} data yet.</p>`;
     return;
   }
 
@@ -662,7 +696,6 @@ async function fetchSheetData() {
       energyColIndices[f.key] = findColIndex(headers, f.aliases);
     });
 
-    lookupByName = new Map();
     let extraByName = new Map();
     let avgNutrientFromTab = null;
     let avgGuardrailFromTab = null;
@@ -677,7 +710,7 @@ async function fetchSheetData() {
       const gRows = guardrailsRes.values || [];
 
       const nMap = buildLookupMap(nRows, ["product name", "food", "name", "item"], ["nutrient score", "score", "completeness"]);
-      const gMap = buildLookupMap(gRows, ["product name", "food", "name", "item"], ["guardrail score", "score", "adherence"]);
+      const gMap = buildLookupMap(gRows, ["product name", "food", "name", "item"], ["guardrail score", "energy score", "score", "adherence"]);
       const nExtra = buildFoodExtraMaps(nRows);
       const gExtra = buildFoodExtraMaps(gRows);
 
@@ -691,25 +724,27 @@ async function fetchSheetData() {
         ["nutrient", "name", "product name", "item"],
         ["coverage ratio", "coverage", "ratio", "score", "%"],
         (r, h) => {
-          const wIdx = findColIndex(h, ["weekly intake", "intake", "actual"]);
+          const wIdx = findColIndex(h, ["weekly intake", "intake", "actual", "weekly total"]);
           const tIdx = findColIndex(h, ["weekly target", "target", "goal"]);
           const wVal = wIdx !== -1 ? r[wIdx] : "";
           const tVal = tIdx !== -1 ? r[tIdx] : "";
           return wVal !== "" || tVal !== "" ? `${wVal || 0} / ${tVal || 0}` : "";
-        }
+        },
+        false
       );
 
       guardrailRows = parseBreakdownRows(
         gRows,
-        ["guardrail", "nutrient", "name", "product name", "item"],
+        ["guardrail", "energy", "nutrient", "name", "product name", "item"],
         ["adherence score", "adherence", "score", "coverage", "%"],
         (r, h) => {
-          const wIdx = findColIndex(h, ["weekly intake", "intake", "actual"]);
-          const lIdx = findColIndex(h, ["weekly limit", "limit", "target", "max"]);
+          const wIdx = findColIndex(h, ["weekly intake", "intake", "actual", "weekly total"]);
+          const lIdx = findColIndex(h, ["weekly limit", "weekly target", "limit", "target", "max"]);
           const wVal = wIdx !== -1 ? r[wIdx] : "";
           const lVal = lIdx !== -1 ? r[lIdx] : "";
           return wVal !== "" || lVal !== "" ? `${wVal || 0} / ${lVal || 0}` : "";
-        }
+        },
+        true
       );
 
       const nVals = [...nMap.values()];
@@ -781,6 +816,46 @@ async function fetchSheetData() {
       });
     }
 
+    if (!coverageRows.length && foods.length) {
+      coverageRows = Object.entries(WEEKLY_NUTRIENT_TARGETS).map(([key, cfg]) => {
+        const weeklyIntake = foods.reduce((sum, f) => {
+          const per100g = parseNum(f.metrics?.[key], 0) || 0;
+          const wkGrams = parseNum(f.weeklyGrams, 0) || 0;
+          return sum + (per100g * wkGrams) / 100;
+        }, 0);
+        return {
+          name: cfg.label,
+          score: (weeklyIntake / cfg.target) * 100,
+          meta: `${weeklyIntake.toFixed(1)} / ${cfg.target} ${cfg.unit}`
+        };
+      });
+    }
+
+    if (!guardrailRows.length && foods.length) {
+      guardrailRows = Object.entries(WEEKLY_ENERGY_TARGETS).map(([key, cfg]) => {
+        const weeklyIntake = foods.reduce((sum, f) => {
+          const per100g = parseNum(f.metrics?.[key], 0) || 0;
+          const wkGrams = parseNum(f.weeklyGrams, 0) || 0;
+          return sum + (per100g * wkGrams) / 100;
+        }, 0);
+        const adherence = weeklyIntake <= 0 ? 100 : Math.min(100, (cfg.target / weeklyIntake) * 100);
+        return {
+          name: cfg.label,
+          score: adherence,
+          meta: `${weeklyIntake.toFixed(1)} / ${cfg.target} ${cfg.unit}`
+        };
+      });
+    }
+
+    if (avgNutrientFromTab === null && coverageRows.length) {
+      const capped = coverageRows.map((c) => Math.max(0.01, Math.min(1, c.score / 100)));
+      avgNutrientFromTab = 100 * Math.exp(capped.reduce((a, b) => a + Math.log(b), 0) / capped.length);
+    }
+
+    if (avgGuardrailFromTab === null && guardrailRows.length) {
+      avgGuardrailFromTab = guardrailRows.reduce((sum, g) => sum + g.score, 0) / guardrailRows.length;
+    }
+
     renderDashboard(rows, avgNutrientFromTab, avgGuardrailFromTab);
     renderCatalog();
     if (activeBreakdownPanels.coverage) renderBreakdownPanel("coverage");
@@ -828,7 +903,7 @@ function renderDashboard(rows = [], avgNutrientFromTab = null, avgGuardrailFromT
     const val = parseNum(rows[r]?.[13], null);
     if (val !== null) {
       if (label.includes("nutrient") && nutrientScore === null) nutrientScore = val;
-      if (label.includes("guardrail") && guardrailScore === null) guardrailScore = val;
+      if ((label.includes("guardrail") || label.includes("energy")) && guardrailScore === null) guardrailScore = val;
     }
   }
 

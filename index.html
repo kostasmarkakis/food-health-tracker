@@ -68,9 +68,9 @@
         <span class="kpi-subhint">Click for Coverage Ratio ▾</span>
       </div>
       <div id="guardrailKpiCard" class="card kpi kpi-interactive" role="button" tabindex="0" aria-expanded="false" aria-controls="guardrailAdherencePanel">
-        <span class="kpi-label">Guardrail Score</span>
+        <span class="kpi-label">Energy Score</span>
         <strong id="guardrailScore" class="kpi-value">—</strong>
-        <span class="kpi-subhint">Click for Adherence Scores ▾</span>
+        <span class="kpi-subhint">Click for Energy Breakdown ▾</span>
       </div>
       <div class="card kpi">
         <span class="kpi-label">Servings / day</span>
@@ -93,10 +93,10 @@
       <div id="coverageRatioList" class="breakdown-grid"></div>
     </section>
 
-    <section id="guardrailAdherencePanel" class="card breakdown-panel hidden" aria-label="Guardrail Adherence Score">
+    <section id="guardrailAdherencePanel" class="card breakdown-panel hidden" aria-label="Energy Breakdown">
       <div class="card-header">
         <div>
-          <h2>Guardrail Adherence Score (Guardrails)</h2>
+          <h2>Energy Breakdown</h2>
           <p class="hint" style="margin-bottom:0;">Adherence score (0–100) &amp; weekly intake vs. reference limit</p>
         </div>
         <button type="button" class="btn btn-ghost breakdown-close-btn" data-close-panel="guardrailAdherencePanel">✕</button>
@@ -421,7 +421,7 @@
         </fieldset>
 
         <fieldset class="form-group form-group-guardrails">
-          <legend class="form-group-title">Guardrails (per 100g — Limits)</legend>
+          <legend class="form-group-title">Energy (per 100g — Limits)</legend>
           <div class="grid-3">
             <label>
               Calories (kcal)
