@@ -50,6 +50,12 @@ const ALL_COLUMN_DEFS = [
   ...ENERGY_COLUMNS
 ];
 
+const READONLY_DETAIL_KEYS = new Set(["healthScore", "weeklyGrams", "impact"]);
+const NUTRIENT_OR_ENERGY_KEYS = new Set([
+  ...NUTRIENT_COLUMNS.map((c) => c.key),
+  ...ENERGY_COLUMNS.map((c) => c.key)
+]);
+
 const DEFAULT_VISIBLE_KEYS = [
   "nutri",
   "yuka",
@@ -89,6 +95,8 @@ let tokenClient = null;
 let accessToken = null;
 let foods = [];
 let lookupByName = {};
+let lookupHeaders = [];
+let lookupRowIndexByKey = {};
 let headerMap = {};
 let selectedFoodName = null;
 let detailPhotoIndex = 0;
@@ -97,6 +105,8 @@ let activeDashboardPanel = null; // "coverage" | "guardrail" | null
 let topMetric = localStorage.getItem(TOP_METRIC_STORAGE_KEY) || "impact";
 let topSortDir = "desc"; // "desc" | "asc"
 let currentSortField = "healthScore";
+let editingDetailField = null; // { foodName, fieldKey }
+let isSavingDetailField = false;
 let productPhotos = loadProductPhotos();
 const driveGalleryCache = {};
 let html5QrCode = null;
@@ -127,6 +137,17 @@ function formatMetricVal(val) {
   if (Math.abs(n) >= 1000) return n.toLocaleString("en-US", { maximumFractionDigits: 1 });
   if (Number.isInteger(n)) return String(n);
   return n.toFixed(2).replace(/\.?0+$/, "");
+}
+
+function colIndexToLetter(idx) {
+  let num = idx + 1;
+  let letters = "";
+  while (num > 0) {
+    const rem = (num - 1) % 26;
+    letters = String.fromCharCode(65 + rem) + letters;
+    num = Math.floor((num - 1) / 26);
+  }
+  return letters || "A";
 }
 
 function setText(id, text) {
@@ -307,7 +328,17 @@ function getSortDirection() {
 }
 
 function getFieldLabel(field) {
-  if (field === "name") return "Product";
+  if (field === "name") return "Product Name";
+  if (field === "qtyLabel") return "Quantity Label";
+  if (field === "grams") return "Quantity (grams)";
+  if (field === "freq") return "Frequency (per week)";
+  if (field === "weeklyGrams") return "Weekly Quantity (g)";
+  if (field === "nutri") return "Nutri-Score";
+  if (field === "yuka") return "Yuka Score";
+  if (field === "off") return "Open Food Facts";
+  if (field === "epi") return "Epi Score";
+  if (field === "healthScore") return "Health Score";
+  if (field === "impact") return "Dietary Impact";
   const def = ALL_COLUMN_DEFS.find((c) => c.key === field);
   return def ? def.label : field;
 }
@@ -409,6 +440,10 @@ function computeHealthScore(nutriGrade, yuka, off, epi) {
   return (nutriNum + Number(yuka || 0) + Number(off || 0) + Number(epi || 50)) / 4;
 }
 
+function computeDietaryImpact(healthScore, weeklyGrams) {
+  return (Number(healthScore || 0) - 50) * (Number(weeklyGrams || 0) / 100);
+}
+
 function resolveWeeklyGramsFromRow(row, map, grams, freq) {
   if (map.weeklyQty >= 0 && row[map.weeklyQty] !== undefined && row[map.weeklyQty] !== "") {
     const parsedWeekly = parseNum(row[map.weeklyQty]);
@@ -431,7 +466,10 @@ function getEffectiveWeeklyGrams(food) {
 
 function parseLookupSheet(values) {
   const map = {};
-  if (!Array.isArray(values) || values.length < 2) return map;
+  const rowIndexMap = {};
+  if (!Array.isArray(values) || values.length < 2) {
+    return { map, rowIndexMap, headers: [] };
+  }
 
   const headers = values[0].map((h) => normKey(h));
   const nameIdx = Math.max(0, headers.findIndex((h) => h.includes("product") || h === "food" || h === "name"));
@@ -448,8 +486,8 @@ function parseLookupSheet(values) {
     vitB12: (h) => h.includes("vitamin b12") || h === "vit b12" || h.includes("b12"),
     calories: (h) => h.includes("calorie") || h.includes("kcal"),
     totalFat: (h) => h.includes("total fat"),
-    satFat: (h) => h.includes("saturated fat") || h.includes("sat fat"),
-    carbs: (h) => h.includes("carbohydrate") || h.includes("carbs"),
+    satFat: (h) => h.includes("saturated fat") || h === "sat fat",
+    carbs: (h) => h.includes("carbohydrate") || h === "carbs",
     sugars: (h) => h.includes("sugar"),
     sodium: (h) => h.includes("sodium")
   };
@@ -459,10 +497,11 @@ function parseLookupSheet(values) {
     idxByKey[key] = headers.findIndex(fn);
   });
 
-  for (const row of values.slice(1)) {
+  values.slice(1).forEach((row, i) => {
     const rawName = row[nameIdx];
     const k = normKey(rawName);
-    if (!k) continue;
+    if (!k) return;
+    rowIndexMap[k] = i + 2;
     const entry = {};
     Object.entries(idxByKey).forEach(([key, idx]) => {
       if (idx >= 0) {
@@ -471,8 +510,9 @@ function parseLookupSheet(values) {
       }
     });
     map[k] = entry;
-  }
-  return map;
+  });
+
+  return { map, rowIndexMap, headers };
 }
 
 // --- Google Sheets Read / Write ---
@@ -505,7 +545,10 @@ async function fetchSheetData() {
   if (lookupRes && lookupRes.ok) {
     const lookupJson = await lookupRes.json();
     if (Array.isArray(lookupJson.values)) {
-      lookupByName = parseLookupSheet(lookupJson.values);
+      const parsedLookup = parseLookupSheet(lookupJson.values);
+      lookupByName = parsedLookup.map;
+      lookupRowIndexByKey = parsedLookup.rowIndexMap;
+      lookupHeaders = parsedLookup.headers;
     }
   }
 
@@ -550,7 +593,7 @@ async function fetchSheetData() {
       const freq = headerMap.freq >= 0 ? (parseNum(row[headerMap.freq]) ?? 0) : 0;
       const weeklyGrams = resolveWeeklyGramsFromRow(row, headerMap, grams, freq);
       const sheetImpact = headerMap.impact >= 0 ? parseNum(row[headerMap.impact]) : null;
-      const impact = sheetImpact !== null ? sheetImpact : ((healthScore - 50) * (weeklyGrams / 100));
+      const impact = sheetImpact !== null ? sheetImpact : computeDietaryImpact(healthScore, weeklyGrams);
 
       return {
         rowNumber: idx + 2,
@@ -567,6 +610,10 @@ async function fetchSheetData() {
         impact
       };
     });
+
+  if (selectedFoodName && !foods.some((f) => f.name === selectedFoodName)) {
+    selectedFoodName = null;
+  }
 
   setStatus(`Synced (${foods.length} items) • ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`);
   renderApp();
@@ -610,6 +657,168 @@ async function appendFoodRow(item) {
     const err = await res.json();
     alert("Failed to write to sheet: " + (err.error?.message || "Unknown error"));
   }
+}
+
+function getLookupColIndex(colKey) {
+  const matchers = {
+    fiber: (h) => h.includes("fiber"),
+    protein: (h) => h.includes("protein"),
+    potassium: (h) => h.includes("potassium"),
+    magnesium: (h) => h.includes("magnesium"),
+    calcium: (h) => h.includes("calcium"),
+    iron: (h) => h.includes("iron"),
+    vitC: (h) => h.includes("vitamin c") || h === "vit c",
+    vitA: (h) => h.includes("vitamin a") || h === "vit a",
+    vitB12: (h) => h.includes("vitamin b12") || h === "vit b12" || h.includes("b12"),
+    calories: (h) => h.includes("calorie") || h.includes("kcal"),
+    totalFat: (h) => h.includes("total fat"),
+    satFat: (h) => h.includes("saturated fat") || h === "sat fat",
+    carbs: (h) => h.includes("carbohydrate") || h === "carbs",
+    sugars: (h) => h.includes("sugar"),
+    sodium: (h) => h.includes("sodium")
+  };
+  const fn = matchers[colKey];
+  if (!fn || !Array.isArray(lookupHeaders)) return -1;
+  return lookupHeaders.findIndex(fn);
+}
+
+async function saveDetailFieldEdit(food, fieldKey, rawValue) {
+  const trimmed = String(rawValue ?? "").trim();
+
+  if (NUTRIENT_OR_ENERGY_KEYS.has(fieldKey)) {
+    const numVal = trimmed === "" ? 0 : parseNum(trimmed);
+    if (numVal === null) {
+      setText("detailPhotoStatus", "Enter a valid number.");
+      return false;
+    }
+
+    const foodKey = normKey(food.name);
+    if (!lookupByName[foodKey]) lookupByName[foodKey] = {};
+    lookupByName[foodKey][fieldKey] = numVal;
+
+    const lookupRow = lookupRowIndexByKey[foodKey];
+    const lookupColIdx = getLookupColIndex(fieldKey);
+    if (accessToken && lookupRow && lookupColIdx >= 0) {
+      const { sheetId } = getSettings();
+      const colLetter = colIndexToLetter(lookupColIdx);
+      const url = `https://sheets.googleapis.com/v4/spreadsheets/${sheetId}/values/${encodeURIComponent("Lookup")}!${colLetter}${lookupRow}?valueInputOption=USER_ENTERED`;
+      const res = await fetch(url, {
+        method: "PUT",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({ values: [[numVal]] })
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        setText("detailPhotoStatus", "Sheet update failed: " + (err.error?.message || "Unknown error"));
+        return false;
+      }
+    }
+
+    setText("detailPhotoStatus", `Saved ${getFieldLabel(fieldKey)}.`);
+    renderApp();
+    return true;
+  }
+
+  let nextVal;
+  if (fieldKey === "name") {
+    if (!trimmed) {
+      setText("detailPhotoStatus", "Product name cannot be empty.");
+      return false;
+    }
+    nextVal = trimmed;
+  } else if (fieldKey === "qtyLabel") {
+    nextVal = trimmed;
+  } else if (fieldKey === "nutri") {
+    const grade = trimmed.toUpperCase();
+    if (!(grade in NUTRI_MAP)) {
+      setText("detailPhotoStatus", "Nutri-Score must be A, B, C, D, or E.");
+      return false;
+    }
+    nextVal = grade;
+  } else {
+    const parsed = parseNum(trimmed);
+    if (parsed === null) {
+      setText("detailPhotoStatus", "Enter a valid number.");
+      return false;
+    }
+    nextVal = parsed;
+  }
+
+  const prevName = food.name;
+  food[fieldKey] = nextVal;
+
+  if (fieldKey === "grams" || fieldKey === "freq") {
+    food.weeklyGrams = (Number(food.grams) || 0) * (Number(food.freq) || 0);
+  }
+
+  if (fieldKey === "nutri" || fieldKey === "yuka" || fieldKey === "off" || fieldKey === "epi") {
+    food.healthScore = computeHealthScore(food.nutri, food.yuka, food.off, food.epi);
+  }
+
+  if (["nutri", "yuka", "off", "epi", "grams", "freq"].includes(fieldKey)) {
+    food.impact = computeDietaryImpact(food.healthScore, getEffectiveWeeklyGrams(food));
+  }
+
+  if (fieldKey === "name" && prevName !== nextVal) {
+    const oldKey = normKey(prevName);
+    const newKey = normKey(nextVal);
+    if (lookupByName[oldKey] && !lookupByName[newKey]) {
+      lookupByName[newKey] = lookupByName[oldKey];
+      delete lookupByName[oldKey];
+    }
+    if (lookupRowIndexByKey[oldKey] && !lookupRowIndexByKey[newKey]) {
+      lookupRowIndexByKey[newKey] = lookupRowIndexByKey[oldKey];
+      delete lookupRowIndexByKey[oldKey];
+    }
+    if (productPhotos[oldKey] && !productPhotos[newKey]) {
+      productPhotos[newKey] = productPhotos[oldKey];
+      delete productPhotos[oldKey];
+      saveProductPhotos();
+    }
+    if (selectedFoodName === prevName) {
+      selectedFoodName = nextVal;
+    }
+  }
+
+  if (accessToken && food.rowNumber) {
+    const { sheetId, sheetName } = getSettings();
+    const r = food.rowNumber;
+    const colMap = {
+      name: headerMap.name >= 0 ? headerMap.name : 0,
+      qtyLabel: headerMap.qtyLabel >= 0 ? headerMap.qtyLabel : 1,
+      grams: headerMap.grams >= 0 ? headerMap.grams : 2,
+      freq: headerMap.freq >= 0 ? headerMap.freq : 3,
+      nutri: headerMap.nutri >= 0 ? headerMap.nutri : 5,
+      yuka: headerMap.yuka >= 0 ? headerMap.yuka : 6,
+      off: headerMap.off >= 0 ? headerMap.off : 7,
+      epi: headerMap.epi >= 0 ? headerMap.epi : 8
+    };
+    const targetIdx = colMap[fieldKey];
+    if (targetIdx !== undefined && targetIdx >= 0) {
+      const colLetter = colIndexToLetter(targetIdx);
+      const url = `https://sheets.googleapis.com/v4/spreadsheets/${sheetId}/values/${encodeURIComponent(sheetName)}!${colLetter}${r}?valueInputOption=USER_ENTERED`;
+      const res = await fetch(url, {
+        method: "PUT",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({ values: [[nextVal]] })
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        setText("detailPhotoStatus", "Sheet update failed: " + (err.error?.message || "Unknown error"));
+        return false;
+      }
+    }
+  }
+
+  setText("detailPhotoStatus", `Saved ${getFieldLabel(fieldKey)} (press Enter on any value to edit).`);
+  renderApp();
+  return true;
 }
 
 // --- Nutrient, Energy & Dashboard Indicators Computation ---
@@ -1039,6 +1248,7 @@ async function uploadPhotoToGoogleDrive(file, productName) {
 function openProductDetail(foodName) {
   if (selectedFoodName !== foodName) {
     detailPhotoIndex = 0;
+    editingDetailField = null;
   }
   selectedFoodName = foodName;
   renderDetailPanel();
@@ -1049,12 +1259,51 @@ function closeProductDetail() {
   selectedFoodName = null;
   detailPhotoIndex = 0;
   currentDetailPhotos = [];
+  editingDetailField = null;
   document.getElementById("productDetailPanel")?.classList.add("hidden");
   document.getElementById("catalogLayout")?.classList.remove("has-detail");
   renderCatalog();
 }
 
 document.getElementById("closeDetailBtn")?.addEventListener("click", closeProductDetail);
+
+function getDetailFieldRawValue(food, fieldKey) {
+  if (fieldKey === "name") return food.name ?? "";
+  if (fieldKey === "qtyLabel") return food.qtyLabel ?? "";
+  if (fieldKey === "grams") return String(food.grams ?? 0);
+  if (fieldKey === "freq") return String(food.freq ?? 0);
+  if (fieldKey === "nutri") return food.nutri ?? "C";
+  if (fieldKey === "yuka") return String(food.yuka ?? 0);
+  if (fieldKey === "off") return String(food.off ?? 0);
+  if (fieldKey === "epi") return String(food.epi ?? 50);
+  if (NUTRIENT_OR_ENERGY_KEYS.has(fieldKey)) {
+    const lookup = lookupByName?.[normKey(food.name)];
+    const val = lookup?.[fieldKey];
+    return val !== undefined && val !== null ? String(val) : "0";
+  }
+  return "";
+}
+
+function renderDetailEditableInput(food, fieldKey) {
+  const currentVal = getDetailFieldRawValue(food, fieldKey);
+  if (fieldKey === "nutri") {
+    const grade = String(currentVal || "C").toUpperCase();
+    return `
+      <select class="inline-input detail-inline-editor" data-detail-editor="${escapeHtml(fieldKey)}" aria-label="Nutri-Score">
+        ${["A", "B", "C", "D", "E"].map((g) => `<option value="${g}" ${grade === g ? "selected" : ""}>${g}</option>`).join("")}
+      </select>
+    `;
+  }
+  if (fieldKey === "name" || fieldKey === "qtyLabel") {
+    const extraCls = fieldKey === "name" ? "inline-input-name" : "";
+    return `
+      <input type="text" class="inline-input ${extraCls} detail-inline-editor" data-detail-editor="${escapeHtml(fieldKey)}" value="${escapeHtml(currentVal)}" />
+    `;
+  }
+  return `
+    <input type="number" step="any" class="inline-input inline-input-num detail-inline-editor" data-detail-editor="${escapeHtml(fieldKey)}" value="${escapeHtml(currentVal)}" />
+  `;
+}
 
 async function renderDetailPanel() {
   const panel = document.getElementById("productDetailPanel");
@@ -1155,22 +1404,25 @@ async function renderDetailPanel() {
 
   const lookup = lookupByName[normKey(food.name)] || {};
   const infoRows = [
-    { label: "Quantity Label", val: food.qtyLabel || "—", rowClass: "" },
-    { label: "Quantity (grams)", val: formatMetricVal(food.grams), rowClass: "" },
-    { label: "Frequency (per week)", val: formatMetricVal(food.freq), rowClass: "" },
-    { label: "Weekly Quantity (g)", val: formatMetricVal(getEffectiveWeeklyGrams(food)), rowClass: "" },
-    { label: "Nutri-Score", val: food.nutri, rowClass: "" },
-    { label: "Yuka Score", val: food.yuka, rowClass: "" },
-    { label: "Open Food Facts", val: food.off, rowClass: "" },
-    { label: "Epi Score", val: food.epi, rowClass: "" },
-    { label: "Health Score", val: Number(food.healthScore).toFixed(1), rowClass: "" },
-    { label: "Dietary Impact", val: Number(food.impact).toFixed(1), rowClass: "" },
+    { key: "name", label: "Product Name", val: food.name, rowClass: "" },
+    { key: "qtyLabel", label: "Quantity Label", val: food.qtyLabel || "—", rowClass: "" },
+    { key: "grams", label: "Quantity (grams)", val: formatMetricVal(food.grams), rowClass: "" },
+    { key: "freq", label: "Frequency (per week)", val: formatMetricVal(food.freq), rowClass: "" },
+    { key: "weeklyGrams", label: "Weekly Quantity (g)", val: formatMetricVal(getEffectiveWeeklyGrams(food)), rowClass: "" },
+    { key: "nutri", label: "Nutri-Score", val: food.nutri, rowClass: "" },
+    { key: "yuka", label: "Yuka Score", val: food.yuka, rowClass: "" },
+    { key: "off", label: "Open Food Facts", val: food.off, rowClass: "" },
+    { key: "epi", label: "Epi Score", val: food.epi, rowClass: "" },
+    { key: "healthScore", label: "Health Score", val: Number(food.healthScore).toFixed(1), rowClass: "" },
+    { key: "impact", label: "Dietary Impact", val: Number(food.impact).toFixed(1), rowClass: "" },
     ...NUTRIENT_COLUMNS.map((c) => ({
+      key: c.key,
       label: c.label,
       val: formatMetricVal(lookup[c.key]),
       rowClass: getDetailMetricTone(c.key, "nutrient", lookup[c.key])
     })),
     ...ENERGY_COLUMNS.map((c) => ({
+      key: c.key,
       label: c.label,
       val: formatMetricVal(lookup[c.key]),
       rowClass: getDetailMetricTone(c.key, "guardrail", lookup[c.key])
@@ -1180,17 +1432,75 @@ async function renderDetailPanel() {
   const tableWrap = document.getElementById("detailInfoTableWrap");
   if (tableWrap) {
     tableWrap.innerHTML = `
+      <p class="hint" style="margin:0 0 8px;">Click any value below to edit • Press <strong>Enter</strong> to save, <strong>Esc</strong> to cancel</p>
       <table class="detail-info-table">
         <tbody>
-          ${infoRows.map(({ label, val, rowClass }) => `
-            <tr class="${rowClass}">
-              <th>${escapeHtml(label)}</th>
-              <td><strong>${escapeHtml(String(val))}</strong></td>
-            </tr>
-          `).join("")}
+          ${infoRows.map(({ key, label, val, rowClass }) => {
+            const isReadonly = READONLY_DETAIL_KEYS.has(key);
+            const isEditing = !isReadonly && editingDetailField?.foodName === food.name && editingDetailField?.fieldKey === key;
+            const cellContent = isEditing
+              ? renderDetailEditableInput(food, key)
+              : isReadonly
+                ? `<strong>${escapeHtml(String(val))}</strong>`
+                : `<button type="button" class="food-name-link detail-editable-btn" data-detail-field="${escapeHtml(key)}" title="Click to edit ${escapeHtml(label)}">${escapeHtml(String(val))}</button>`;
+            return `
+              <tr class="${rowClass}">
+                <th>${escapeHtml(label)}</th>
+                <td class="${isReadonly ? "readonly-cell" : ""}">${cellContent}</td>
+              </tr>
+            `;
+          }).join("")}
         </tbody>
       </table>
     `;
+
+    tableWrap.querySelectorAll(".detail-editable-btn").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        editingDetailField = {
+          foodName: food.name,
+          fieldKey: btn.dataset.detailField || ""
+        };
+        renderDetailPanel();
+      });
+    });
+
+    const editorEl = tableWrap.querySelector(".detail-inline-editor");
+    if (editorEl) {
+      editorEl.focus();
+      if (typeof editorEl.select === "function") {
+        editorEl.select();
+      }
+
+      editorEl.addEventListener("keydown", async (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          e.stopPropagation();
+          if (isSavingDetailField) return;
+          isSavingDetailField = true;
+          try {
+            const saved = await saveDetailFieldEdit(food, editingDetailField.fieldKey, editorEl.value);
+            if (saved) {
+              editingDetailField = null;
+              await renderDetailPanel();
+            }
+          } finally {
+            isSavingDetailField = false;
+          }
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          editingDetailField = null;
+          await renderDetailPanel();
+        }
+      });
+
+      editorEl.addEventListener("blur", () => {
+        if (isSavingDetailField) return;
+        editingDetailField = null;
+        renderDetailPanel();
+      });
+    }
   }
 
   requestAnimationFrame(syncTopScrollBar);
