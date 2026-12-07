@@ -1154,23 +1154,67 @@ function renderColumnCell(food, colKey) {
   return `<td>—</td>`;
 }
 
+const PER_100G_NUTRIENT_GOOD = {
+  fiber: 6,        // high fiber per 100g (EU "high fiber" is >= 6g/100g)
+  protein: 10,     // solid protein per 100g
+  potassium: 300,  // strong potassium source per 100g (e.g. banana ~358 mg)
+  magnesium: 50,
+  calcium: 120,
+  iron: 2.1,
+  vitC: 12,
+  vitA: 120,
+  vitB12: 0.4
+};
+
+const PER_100G_NUTRIENT_WARN = {
+  fiber: 3,        // source of fiber (>= 3g/100g)
+  protein: 5,
+  potassium: 150,
+  magnesium: 25,
+  calcium: 60,
+  iron: 1.0,
+  vitC: 6,
+  vitA: 60,
+  vitB12: 0.2
+};
+
+const PER_100G_GUARDRAIL_BAD = {
+  calories: 350,
+  totalFat: 17.5,
+  satFat: 5,
+  carbs: 45,
+  sugars: 22.5,
+  sodium: 600
+};
+
+const PER_100G_GUARDRAIL_WARN = {
+  calories: 200,
+  totalFat: 8,
+  satFat: 1.5,
+  carbs: 20,
+  sugars: 5,
+  sodium: 120
+};
+
 function getDetailMetricTone(key, kind, rawValue) {
   const val = Number(rawValue);
   if (!Number.isFinite(val)) return "";
 
   if (kind === "nutrient") {
     if (val <= 0) return "";
-    const entry = WEEKLY_NUTRIENT_TARGETS.find((item) => item.key === key);
-    if (!entry || !entry.target) return "";
-    return val >= entry.target * 0.15 ? "detail-row-good" : "";
+    const goodAt = PER_100G_NUTRIENT_GOOD[key];
+    const warnAt = PER_100G_NUTRIENT_WARN[key];
+    if (goodAt !== undefined && val >= goodAt) return "detail-row-good";
+    if (warnAt !== undefined && val >= warnAt) return "detail-row-warn";
+    return "";
   }
 
   if (kind === "guardrail") {
     if (val <= 0) return "";
-    const entry = WEEKLY_GUARDRAIL_LIMITS.find((item) => item.key === key);
-    if (!entry || !entry.limit) return "";
-    if (val >= entry.limit * 0.15) return "detail-row-bad";
-    if (val >= entry.limit * 0.08) return "detail-row-warn";
+    const badAt = PER_100G_GUARDRAIL_BAD[key];
+    const warnAt = PER_100G_GUARDRAIL_WARN[key];
+    if (badAt !== undefined && val >= badAt) return "detail-row-bad";
+    if (warnAt !== undefined && val >= warnAt) return "detail-row-warn";
     return "";
   }
 
