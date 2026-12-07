@@ -86,6 +86,48 @@ const WEEKLY_GUARDRAIL_LIMITS = [
   { key: "sodium", limit: 14000 }
 ];
 
+const PER_100G_NUTRIENT_GOOD = {
+  fiber: 6,
+  protein: 10,
+  potassium: 300,
+  magnesium: 50,
+  calcium: 120,
+  iron: 2.1,
+  vitC: 12,
+  vitA: 120,
+  vitB12: 0.4
+};
+
+const PER_100G_NUTRIENT_WARN = {
+  fiber: 3,
+  protein: 5,
+  potassium: 150,
+  magnesium: 25,
+  calcium: 60,
+  iron: 1.0,
+  vitC: 6,
+  vitA: 60,
+  vitB12: 0.2
+};
+
+const PER_100G_GUARDRAIL_BAD = {
+  calories: 350,
+  totalFat: 17.5,
+  satFat: 5,
+  carbs: 45,
+  sugars: 22.5,
+  sodium: 600
+};
+
+const PER_100G_GUARDRAIL_WARN = {
+  calories: 200,
+  totalFat: 8,
+  satFat: 1.5,
+  carbs: 20,
+  sugars: 5,
+  sodium: 120
+};
+
 const COLS_STORAGE_KEY = "fht_visible_columns";
 const TOP_METRIC_STORAGE_KEY = "fht_top_metric";
 const PHOTOS_STORAGE_KEY = "fht_product_photos";
@@ -101,7 +143,7 @@ let headerMap = {};
 let selectedFoodName = null;
 let detailPhotoIndex = 0;
 let currentDetailPhotos = [];
-let activeDashboardPanel = null; // "coverage" | "guardrail" | null
+const openDashboardPanels = new Set(); // contains "coverage" and/or "guardrail"
 let topMetric = localStorage.getItem(TOP_METRIC_STORAGE_KEY) || "impact";
 let topSortDir = "desc"; // "desc" | "asc"
 let currentSortField = "healthScore";
@@ -991,24 +1033,27 @@ function renderBreakdownPanels() {
 
   if (!covPanel || !grPanel) return;
 
-  covPanel.classList.toggle("hidden", activeDashboardPanel !== "coverage");
-  grPanel.classList.toggle("hidden", activeDashboardPanel !== "guardrail");
+  const showCoverage = openDashboardPanels.has("coverage");
+  const showGuardrail = openDashboardPanels.has("guardrail");
+
+  covPanel.classList.toggle("hidden", !showCoverage);
+  grPanel.classList.toggle("hidden", !showGuardrail);
 
   if (covCard) {
-    covCard.classList.toggle("is-active", activeDashboardPanel === "coverage");
-    covCard.setAttribute("aria-expanded", String(activeDashboardPanel === "coverage"));
+    covCard.classList.toggle("is-active", showCoverage);
+    covCard.setAttribute("aria-expanded", String(showCoverage));
   }
   if (grCard) {
-    grCard.classList.toggle("is-active", activeDashboardPanel === "guardrail");
-    grCard.setAttribute("aria-expanded", String(activeDashboardPanel === "guardrail"));
+    grCard.classList.toggle("is-active", showGuardrail);
+    grCard.setAttribute("aria-expanded", String(showGuardrail));
   }
 
-  if (!activeDashboardPanel) return;
+  if (!showCoverage && !showGuardrail) return;
 
   const { coverageItems, guardrailItems } = computeBreakdowns(foods, lookupByName);
 
   const covListEl = document.getElementById("coverageRatioList");
-  if (covListEl && activeDashboardPanel === "coverage") {
+  if (covListEl && showCoverage) {
     covListEl.innerHTML = coverageItems.map((item) => {
       const cls = getBandColorClass(item.ratio);
       return `
@@ -1024,7 +1069,7 @@ function renderBreakdownPanels() {
   }
 
   const grListEl = document.getElementById("guardrailAdherenceList");
-  if (grListEl && activeDashboardPanel === "guardrail") {
+  if (grListEl && showGuardrail) {
     grListEl.innerHTML = guardrailItems.map((item) => {
       const cls = getBandColorClass(item.adherence);
       return `
@@ -1041,7 +1086,11 @@ function renderBreakdownPanels() {
 }
 
 function toggleDashboardPanel(panelKey) {
-  activeDashboardPanel = activeDashboardPanel === panelKey ? null : panelKey;
+  if (openDashboardPanels.has(panelKey)) {
+    openDashboardPanels.delete(panelKey);
+  } else {
+    openDashboardPanels.add(panelKey);
+  }
   renderBreakdownPanels();
 }
 
@@ -1064,7 +1113,14 @@ document.getElementById("guardrailKpiCard")?.addEventListener("keydown", (e) => 
 document.querySelectorAll(".breakdown-close-btn").forEach((btn) => {
   btn.addEventListener("click", (e) => {
     e.stopPropagation();
-    activeDashboardPanel = null;
+    const panelKey =
+      btn.dataset.panel ||
+      (btn.closest("#coverageRatioPanel") ? "coverage" : btn.closest("#guardrailAdherencePanel") ? "guardrail" : null);
+    if (panelKey) {
+      openDashboardPanels.delete(panelKey);
+    } else {
+      openDashboardPanels.clear();
+    }
     renderBreakdownPanels();
   });
 });
@@ -1153,48 +1209,6 @@ function renderColumnCell(food, colKey) {
   }
   return `<td>—</td>`;
 }
-
-const PER_100G_NUTRIENT_GOOD = {
-  fiber: 6,        // high fiber per 100g (EU "high fiber" is >= 6g/100g)
-  protein: 10,     // solid protein per 100g
-  potassium: 300,  // strong potassium source per 100g (e.g. banana ~358 mg)
-  magnesium: 50,
-  calcium: 120,
-  iron: 2.1,
-  vitC: 12,
-  vitA: 120,
-  vitB12: 0.4
-};
-
-const PER_100G_NUTRIENT_WARN = {
-  fiber: 3,        // source of fiber (>= 3g/100g)
-  protein: 5,
-  potassium: 150,
-  magnesium: 25,
-  calcium: 60,
-  iron: 1.0,
-  vitC: 6,
-  vitA: 60,
-  vitB12: 0.2
-};
-
-const PER_100G_GUARDRAIL_BAD = {
-  calories: 350,
-  totalFat: 17.5,
-  satFat: 5,
-  carbs: 45,
-  sugars: 22.5,
-  sodium: 600
-};
-
-const PER_100G_GUARDRAIL_WARN = {
-  calories: 200,
-  totalFat: 8,
-  satFat: 1.5,
-  carbs: 20,
-  sugars: 5,
-  sodium: 120
-};
 
 function getDetailMetricTone(key, kind, rawValue) {
   const val = Number(rawValue);
@@ -1470,8 +1484,8 @@ async function renderDetailPanel() {
     { key: "yuka", label: "Yuka Score", val: food.yuka, rowClass: "" },
     { key: "off", label: "Open Food Facts", val: food.off, rowClass: "" },
     { key: "epi", label: "Epi Score", val: food.epi, rowClass: "" },
-    { key: "healthScore", label: "Health Score", val: Number(food.healthScore).toFixed(1), rowClass: "" },
-    { key: "impact", label: "Dietary Impact", val: Number(food.impact).toFixed(1), rowClass: "" },
+    { key: "healthScore", label: "Health Score", val: Number(food.healthScore).toFixed(1), rowClass: getDetailMetricTone("healthScore", "core", food.healthScore) },
+    { key: "impact", label: "Dietary Impact", val: Number(food.impact).toFixed(1), rowClass: getDetailMetricTone("impact", "core", food.impact) },
     ...NUTRIENT_COLUMNS.map((c) => ({
       key: c.key,
       label: c.label,
