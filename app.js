@@ -92,6 +92,7 @@ let headerMap = {};
 let selectedFoodName = null;
 let activeDashboardPanel = null; // "coverage" | "guardrail" | null
 let topMetric = localStorage.getItem(TOP_METRIC_STORAGE_KEY) || "impact";
+let currentSortField = "healthScore";
 let html5QrCode = null;
 
 // --- Helpers ---
@@ -119,6 +120,11 @@ function formatMetricVal(val) {
 function setText(id, text) {
   const el = document.getElementById(id);
   if (el) el.textContent = text;
+}
+
+function setHtml(id, html) {
+  const el = document.getElementById(id);
+  if (el) el.innerHTML = html;
 }
 
 function escapeHtml(str) {
@@ -179,25 +185,21 @@ function saveVisibleColumns(cols) {
   localStorage.setItem(COLS_STORAGE_KEY, JSON.stringify(unique.length > 0 ? unique : DEFAULT_VISIBLE_KEYS));
 }
 
-function isGroupActive(visibleSet, groupCols) {
-  return groupCols.length > 0 && groupCols.every((c) => visibleSet.has(c.key));
-}
-
 function syncColumnControls() {
   const visible = getVisibleColumns();
   const visibleSet = new Set(visible);
 
-  // Sync checkboxes
-  document.querySelectorAll('#columnToggles input[type="checkbox"], [data-col-checkbox]').forEach((cb) => {
-    const token = cb.dataset.col;
+  // Sync individual & group checkboxes
+  document.querySelectorAll('#columnToggles input[type="checkbox"], #toggleNutrientsGroup, #toggleEnergyGroup, [data-col-checkbox]').forEach((cb) => {
+    const token = cb.dataset.col || (cb.id === "toggleNutrientsGroup" ? "nutrients" : cb.id === "toggleEnergyGroup" ? "energy" : "");
     if (!token) return;
     const keys = expandColumnToken(token);
-    cb.checked = keys.every((k) => visibleSet.has(k));
+    cb.checked = keys.length > 0 && keys.every((k) => visibleSet.has(k));
   });
 
-  // Sync toggle buttons
-  document.querySelectorAll('button[data-col], .col-toggle-btn[data-col]').forEach((btn) => {
-    const token = btn.dataset.col;
+  // Sync toggle buttons (e.g., Quantities & Freq)
+  document.querySelectorAll('#toggleQuantitiesGroupBtn, button[data-col], .col-toggle-btn[data-col]').forEach((btn) => {
+    const token = btn.dataset.col || (btn.id === "toggleQuantitiesGroupBtn" ? "quantities" : "");
     if (!token) return;
     const keys = expandColumnToken(token);
     const active = keys.length > 0 && keys.every((k) => visibleSet.has(k));
@@ -207,30 +209,35 @@ function syncColumnControls() {
   });
 }
 
-function toggleColumnToken(token) {
+function setGroupChecked(token, shouldShow) {
   const keys = expandColumnToken(token);
+  if (!keys.length) return false;
   const current = getVisibleColumns();
-  const currentSet = new Set(current);
-  const allPresent = keys.length > 0 && keys.every((k) => currentSet.has(k));
-
   let next;
-  if (allPresent) {
-    const removeSet = new Set(keys);
-    next = current.filter((k) => !removeSet.has(k));
-    if (next.length === 0) {
-      return false; // Prevent leaving table with 0 columns
-    }
-  } else {
+
+  if (shouldShow) {
     next = [...current];
     for (const k of keys) {
       if (!next.includes(k)) next.push(k);
     }
+  } else {
+    const removeSet = new Set(keys);
+    next = current.filter((k) => !removeSet.has(k));
+    if (next.length === 0) return false;
   }
 
   saveVisibleColumns(next);
   syncColumnControls();
   renderCatalog();
   return true;
+}
+
+function toggleColumnToken(token) {
+  const keys = expandColumnToken(token);
+  const current = getVisibleColumns();
+  const currentSet = new Set(current);
+  const allPresent = keys.length > 0 && keys.every((k) => currentSet.has(k));
+  return setGroupChecked(token, !allPresent);
 }
 
 function syncTopMetricUI() {
@@ -253,6 +260,17 @@ function setSortDirection(dir) {
 function getSortDirection() {
   const btn = document.getElementById("sortDirBtn");
   return btn?.dataset.dir === "asc" ? "asc" : "desc";
+}
+
+function getFieldLabel(field) {
+  if (field === "name") return "Product";
+  const def = ALL_COLUMN_DEFS.find((c) => c.key === field);
+  return def ? def.label : field;
+}
+
+function updateSortSummary(field, dir) {
+  const arrow = dir === "desc" ? "↓" : "↑";
+  setHtml("sortSummaryBadge", `<strong>${escapeHtml(getFieldLabel(field))} ${arrow}</strong>`);
 }
 
 document.getElementById("topMetricSelect")?.addEventListener("change", (e) => {
@@ -892,7 +910,7 @@ function getDetailMetricTone(key, kind, rawValue) {
 }
 
 function renderDetailPanel() {
-  const panel = document.getElementById("detailPanel");
+  const panel = document.getElementById("productDetailPanel") || document.getElementById("detailPanel");
   if (!panel) return;
   const food = foods.find((f) => f.name === selectedFoodName);
   if (!food) {
@@ -901,6 +919,7 @@ function renderDetailPanel() {
   }
 
   panel.classList.remove("hidden");
+  setText("detailProductName", food.name);
   setText("detailFoodName", food.name);
 
   const lookup = lookupByName[normKey(food.name)] || {};
@@ -1027,14 +1046,13 @@ function renderCatalog() {
   const q = (document.getElementById("searchInput")?.value || "").trim().toLowerCase();
   const nutriFilter = document.getElementById("filterNutri")?.value || "ALL";
   const visibleCols = getVisibleColumns();
-  let sortField = document.getElementById("sortField")?.value || "healthScore";
-  if (sortField !== "name" && !visibleCols.includes(sortField)) {
-    sortField = visibleCols.includes("healthScore") ? "healthScore" : visibleCols[0];
-    const sortEl = document.getElementById("sortField");
-    if (sortEl) sortEl.value = sortField;
+
+  if (currentSortField !== "name" && !visibleCols.includes(currentSortField)) {
+    currentSortField = visibleCols.includes("healthScore") ? "healthScore" : visibleCols[0];
   }
 
   const sortDir = setSortDirection(getSortDirection());
+  updateSortSummary(currentSortField, sortDir);
   const arrow = sortDir === "desc" ? "↓" : "↑";
 
   const filtered = foods
@@ -1048,7 +1066,7 @@ function renderCatalog() {
       if (!matchesNumericFilter(f.impact, "opImpact", "valImpact")) return false;
       return true;
     })
-    .sort((a, b) => compareFoods(a, b, sortField, sortDir));
+    .sort((a, b) => compareFoods(a, b, currentSortField, sortDir));
 
   setText("filteredCount", `Showing ${filtered.length} of ${foods.length} foods`);
 
@@ -1060,11 +1078,11 @@ function renderCatalog() {
     return;
   }
 
-  const nameActive = sortField === "name";
+  const nameActive = currentSortField === "name";
   const headerCells = visibleCols.map((key) => {
     const def = ALL_COLUMN_DEFS.find((c) => c.key === key);
     const label = def ? def.label : key;
-    const isActive = sortField === key;
+    const isActive = currentSortField === key;
     return `
       <th data-sort-field="${escapeHtml(key)}" class="${isActive ? "sorted-col" : ""}" style="cursor:pointer;">
         ${escapeHtml(label)}${isActive ? ` ${arrow}` : ""}
@@ -1103,11 +1121,10 @@ function renderCatalog() {
       e.stopPropagation();
       const clickedField = th.dataset.sortField;
       if (!clickedField) return;
-      const sortEl = document.getElementById("sortField");
-      if (sortEl && sortEl.value === clickedField) {
+      if (currentSortField === clickedField) {
         setSortDirection(getSortDirection() === "desc" ? "asc" : "desc");
       } else {
-        if (sortEl) sortEl.value = clickedField;
+        currentSortField = clickedField;
         setSortDirection(clickedField === "name" ? "asc" : "desc");
       }
       renderCatalog();
@@ -1122,23 +1139,34 @@ function renderCatalog() {
   });
 }
 
-// Column toggle checkboxes
+// Individual column checkboxes
 document.querySelectorAll('#columnToggles input[type="checkbox"], [data-col-checkbox]').forEach((cb) => {
   cb.addEventListener("change", (e) => {
     const token = e.currentTarget.dataset.col;
     if (!token) return;
-    const ok = toggleColumnToken(token);
+    const ok = setGroupChecked(token, e.currentTarget.checked);
     if (!ok) {
       e.currentTarget.checked = true;
     }
   });
 });
 
-// Column toggle buttons (e.g., Quantities & Freq, Nutrients, Energy)
-document.querySelectorAll('button[data-col], .col-toggle-btn[data-col]').forEach((btn) => {
+// Nutrients & Energy group checkboxes
+["toggleNutrientsGroup", "toggleEnergyGroup"].forEach((id) => {
+  document.getElementById(id)?.addEventListener("change", (e) => {
+    const token = e.currentTarget.dataset.col || (id === "toggleNutrientsGroup" ? "nutrients" : "energy");
+    const ok = setGroupChecked(token, e.currentTarget.checked);
+    if (!ok) {
+      e.currentTarget.checked = true;
+    }
+  });
+});
+
+// Quantities & Freq toggle button
+document.querySelectorAll('#toggleQuantitiesGroupBtn, button[data-col], .col-toggle-btn[data-col]').forEach((btn) => {
   btn.addEventListener("click", (e) => {
     e.preventDefault();
-    const token = e.currentTarget.dataset.col;
+    const token = e.currentTarget.dataset.col || (e.currentTarget.id === "toggleQuantitiesGroupBtn" ? "quantities" : "");
     if (!token) return;
     toggleColumnToken(token);
   });
@@ -1154,11 +1182,10 @@ document.getElementById("sortDirBtn")?.addEventListener("click", (e) => {
 document.getElementById("resetFiltersBtn")?.addEventListener("click", () => {
   const searchEl = document.getElementById("searchInput");
   const nutriEl = document.getElementById("filterNutri");
-  const sortEl = document.getElementById("sortField");
 
   if (searchEl) searchEl.value = "";
   if (nutriEl) nutriEl.value = "ALL";
-  if (sortEl) sortEl.value = "healthScore";
+  currentSortField = "healthScore";
   setSortDirection("desc");
 
   ["opYuka", "opOff", "opEpi", "opHealth", "opImpact"].forEach((id) => {
@@ -1177,7 +1204,6 @@ document.getElementById("resetFiltersBtn")?.addEventListener("click", () => {
 [
   "searchInput",
   "filterNutri",
-  "sortField",
   "opYuka", "valYuka",
   "opOff", "valOff",
   "opEpi", "valEpi",
@@ -1302,6 +1328,7 @@ window.addEventListener("load", () => {
   syncColumnControls();
   syncTopMetricUI();
   setSortDirection(getSortDirection());
+  updateSortSummary(currentSortField, getSortDirection());
   updatePreview();
   setTimeout(initGoogleAuth, 600);
 });
