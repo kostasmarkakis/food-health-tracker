@@ -533,25 +533,6 @@ function findExactColIndex(headers, candidates) {
   return -1;
 }
 
-function buildLookupMap(rows, nameCandidates, valueCandidates) {
-  const map = new Map();
-  if (!rows || rows.length < 2) return map;
-  const headers = rows[0].map(normalizeHeader);
-  const nameIdx = findColIndex(headers, nameCandidates);
-  const valIdx = findColIndex(headers, valueCandidates);
-  if (nameIdx === -1 || valIdx === -1) return map;
-
-  for (let i = 1; i < rows.length; i++) {
-    const rawName = String(rows[i][nameIdx] || "").trim().toLowerCase();
-    if (!rawName) continue;
-    const numVal = parseNum(rows[i][valIdx], null);
-    if (numVal !== null) {
-      map.set(rawName, numVal);
-    }
-  }
-  return map;
-}
-
 function buildFoodExtraMaps(rows) {
   const byName = new Map();
   if (!rows || rows.length < 2) return byName;
@@ -658,6 +639,59 @@ function toggleBreakdownPanel(panelType) {
   renderBreakdownPanel(panelType);
 }
 
+/**
+ * Computes all 5 dashboard KPIs directly from tracker equations:
+ * 1. Servings / day = total weekly grams / (211g * 7 days)
+ * 2. Food Quality Score = weekly-grams-weighted average of product Health Score
+ * 3. Nutrient Completeness = geometric mean (%) of capped [0.01..1] coverage ratios across 9 nutrients
+ * 4. Energy Score (Guardrail Adherence) = mean adherence (%) across 6 energy/limit metrics
+ * 5. Overall Health Score = 25% Food Quality + 40% Nutrient Completeness + 35% Energy Score
+ */
+function computeDashboardIndicators(items, covRows, guardRows) {
+  const totalWeeklyGrams = (items || []).reduce((sum, f) => sum + (Number(f.weeklyGrams) || 0), 0);
+  const servingsPerDay = items && items.length ? totalWeeklyGrams / (211 * 7) : null;
+
+  const weightedHealthSum = (items || []).reduce(
+    (sum, f) => sum + (Number(f.healthScore) || 0) * (Number(f.weeklyGrams) || 0),
+    0
+  );
+  const foodQualityScore = totalWeeklyGrams > 0
+    ? weightedHealthSum / totalWeeklyGrams
+    : (items && items.length
+        ? items.reduce((s, f) => s + (Number(f.healthScore) || 0), 0) / items.length
+        : null);
+
+  let nutrientCompleteness = null;
+  if (covRows && covRows.length) {
+    const cappedRatios = covRows.map((c) => Math.max(0.01, Math.min(1, (Number(c.score) || 0) / 100)));
+    nutrientCompleteness = 100 * Math.exp(
+      cappedRatios.reduce((acc, r) => acc + Math.log(r), 0) / cappedRatios.length
+    );
+  }
+
+  let guardrailScore = null;
+  if (guardRows && guardRows.length) {
+    guardrailScore = guardRows.reduce((acc, g) => acc + (Number(g.score) || 0), 0) / guardRows.length;
+  }
+
+  let overallHealthScore = null;
+  if (foodQualityScore !== null && nutrientCompleteness !== null && guardrailScore !== null) {
+    overallHealthScore = 0.25 * foodQualityScore + 0.40 * nutrientCompleteness + 0.35 * guardrailScore;
+  } else if (foodQualityScore !== null && nutrientCompleteness !== null) {
+    overallHealthScore = 0.5 * foodQualityScore + 0.5 * nutrientCompleteness;
+  } else {
+    overallHealthScore = foodQualityScore;
+  }
+
+  return {
+    overallHealthScore,
+    foodQualityScore,
+    nutrientCompleteness,
+    guardrailScore,
+    servingsPerDay
+  };
+}
+
 async function fetchSheetData() {
   try {
     setText("syncStatus", "Syncing...");
@@ -697,8 +731,8 @@ async function fetchSheetData() {
     });
 
     let extraByName = new Map();
-    let avgNutrientFromTab = null;
-    let avgGuardrailFromTab = null;
+    coverageRows = [];
+    guardrailRows = [];
 
     try {
       const [nutrientsRes, guardrailsRes] = await Promise.all([
@@ -709,8 +743,6 @@ async function fetchSheetData() {
       const nRows = nutrientsRes.values || [];
       const gRows = guardrailsRes.values || [];
 
-      const nMap = buildLookupMap(nRows, ["product name", "food", "name", "item"], ["nutrient score", "score", "completeness"]);
-      const gMap = buildLookupMap(gRows, ["product name", "food", "name", "item"], ["guardrail score", "energy score", "score", "adherence"]);
       const nExtra = buildFoodExtraMaps(nRows);
       const gExtra = buildFoodExtraMaps(gRows);
 
@@ -746,15 +778,6 @@ async function fetchSheetData() {
         },
         true
       );
-
-      const nVals = [...nMap.values()];
-      const gVals = [...gMap.values()];
-      if (nVals.length) {
-        avgNutrientFromTab = nVals.reduce((a, b) => a + b, 0) / nVals.length;
-      }
-      if (gVals.length) {
-        avgGuardrailFromTab = gVals.reduce((a, b) => a + b, 0) / gVals.length;
-      }
     } catch {
       // Optional secondary tabs
     }
@@ -847,16 +870,7 @@ async function fetchSheetData() {
       });
     }
 
-    if (avgNutrientFromTab === null && coverageRows.length) {
-      const capped = coverageRows.map((c) => Math.max(0.01, Math.min(1, c.score / 100)));
-      avgNutrientFromTab = 100 * Math.exp(capped.reduce((a, b) => a + Math.log(b), 0) / capped.length);
-    }
-
-    if (avgGuardrailFromTab === null && guardrailRows.length) {
-      avgGuardrailFromTab = guardrailRows.reduce((sum, g) => sum + g.score, 0) / guardrailRows.length;
-    }
-
-    renderDashboard(rows, avgNutrientFromTab, avgGuardrailFromTab);
+    renderDashboard();
     renderCatalog();
     if (activeBreakdownPanels.coverage) renderBreakdownPanel("coverage");
     if (activeBreakdownPanels.guardrail) renderBreakdownPanel("guardrail");
@@ -876,48 +890,41 @@ async function fetchSheetData() {
   }
 }
 
-function renderDashboard(rows = [], avgNutrientFromTab = null, avgGuardrailFromTab = null) {
+function renderDashboard() {
   setText("totalItems", String(foods.length));
   setText("foodCount", String(foods.length));
 
-  const avgHealth = foods.length
-    ? foods.reduce((sum, f) => sum + (Number(f.healthScore) || 0), 0) / foods.length
-    : null;
-  setKpiValue("overallHealthScore", avgHealth, avgHealth !== null ? avgHealth.toFixed(1) : "—", kpiTierClass(avgHealth));
-  setKpiValue("foodQualityScore", avgHealth, avgHealth !== null ? avgHealth.toFixed(1) : "—", kpiTierClass(avgHealth));
+  const kpis = computeDashboardIndicators(foods, coverageRows, guardrailRows);
 
-  const totalWeeklyFreq = foods.reduce((sum, f) => sum + (Number(f.freq) || 0), 0);
-  const servingsPerDay = foods.length ? totalWeeklyFreq / 7 : null;
   setKpiValue(
-    "servingsPerDay",
-    servingsPerDay,
-    servingsPerDay !== null ? servingsPerDay.toFixed(1) : "—",
-    servingsTierClass(servingsPerDay)
+    "overallHealthScore",
+    kpis.overallHealthScore,
+    kpis.overallHealthScore !== null ? kpis.overallHealthScore.toFixed(1) : "—",
+    kpiTierClass(kpis.overallHealthScore)
   );
-
-  let nutrientScore = avgNutrientFromTab;
-  let guardrailScore = avgGuardrailFromTab;
-
-  for (let r = 1; r <= Math.min(rows.length, 8); r++) {
-    const label = String(rows[r]?.[12] || "").toLowerCase();
-    const val = parseNum(rows[r]?.[13], null);
-    if (val !== null) {
-      if (label.includes("nutrient") && nutrientScore === null) nutrientScore = val;
-      if ((label.includes("guardrail") || label.includes("energy")) && guardrailScore === null) guardrailScore = val;
-    }
-  }
-
+  setKpiValue(
+    "foodQualityScore",
+    kpis.foodQualityScore,
+    kpis.foodQualityScore !== null ? kpis.foodQualityScore.toFixed(1) : "—",
+    kpiTierClass(kpis.foodQualityScore)
+  );
   setKpiValue(
     "nutrientCompletenessScore",
-    nutrientScore,
-    nutrientScore !== null ? `${nutrientScore.toFixed(1)}%` : "—",
-    kpiTierClass(nutrientScore)
+    kpis.nutrientCompleteness,
+    kpis.nutrientCompleteness !== null ? `${kpis.nutrientCompleteness.toFixed(1)}%` : "—",
+    kpiTierClass(kpis.nutrientCompleteness)
   );
   setKpiValue(
     "guardrailScore",
-    guardrailScore,
-    guardrailScore !== null ? `${guardrailScore.toFixed(1)}%` : "—",
-    kpiTierClass(guardrailScore)
+    kpis.guardrailScore,
+    kpis.guardrailScore !== null ? `${kpis.guardrailScore.toFixed(1)}%` : "—",
+    kpiTierClass(kpis.guardrailScore)
+  );
+  setKpiValue(
+    "servingsPerDay",
+    kpis.servingsPerDay,
+    kpis.servingsPerDay !== null ? kpis.servingsPerDay.toFixed(1) : "—",
+    servingsTierClass(kpis.servingsPerDay)
   );
 
   renderTopDrivers();
