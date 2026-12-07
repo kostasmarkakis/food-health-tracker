@@ -95,6 +95,7 @@ let detailPhotoIndex = 0;
 let currentDetailPhotos = [];
 let activeDashboardPanel = null; // "coverage" | "guardrail" | null
 let topMetric = localStorage.getItem(TOP_METRIC_STORAGE_KEY) || "impact";
+let topSortDir = "desc"; // "desc" | "asc"
 let currentSortField = "healthScore";
 let productPhotos = loadProductPhotos();
 const driveGalleryCache = {};
@@ -282,6 +283,14 @@ function syncTopMetricUI() {
   }
 }
 
+function syncTopSortBtnUI() {
+  const btn = document.getElementById("topSortDirBtn");
+  if (!btn) return;
+  const isAsc = topSortDir === "asc";
+  btn.dataset.dir = isAsc ? "asc" : "desc";
+  btn.textContent = isAsc ? "↑ Asc" : "↓ Desc";
+}
+
 function setSortDirection(dir) {
   const normalized = dir === "asc" ? "asc" : "desc";
   const btn = document.getElementById("sortDirBtn");
@@ -311,6 +320,13 @@ function updateSortSummary(field, dir) {
 document.getElementById("topMetricSelect")?.addEventListener("change", (e) => {
   topMetric = e.currentTarget.value === "healthScore" ? "healthScore" : "impact";
   localStorage.setItem(TOP_METRIC_STORAGE_KEY, topMetric);
+  renderApp();
+});
+
+document.getElementById("topSortDirBtn")?.addEventListener("click", (e) => {
+  e.preventDefault();
+  topSortDir = topSortDir === "asc" ? "desc" : "asc";
+  syncTopSortBtnUI();
   renderApp();
 });
 
@@ -891,8 +907,9 @@ function compareFoods(a, b, field, dir) {
 function scoreBadgeClass(score) {
   const n = Number(score);
   if (!Number.isFinite(n)) return "badge-low";
-  if (n >= 75) return "badge-green";
-  if (n >= 50) return "badge-mid";
+  if (n >= 85) return "badge-green";
+  if (n >= 70) return "badge-high";
+  if (n >= 45) return "badge-mid";
   return "badge-low";
 }
 
@@ -1353,6 +1370,7 @@ window.addEventListener("resize", syncTopScrollBar);
 function renderApp() {
   setText("foodCount", foods.length);
   syncTopMetricUI();
+  syncTopSortBtnUI();
 
   const indicators = computeDashboardIndicators(foods, lookupByName);
 
@@ -1394,11 +1412,12 @@ function renderApp() {
   );
 
   const isHealthMode = topMetric === "healthScore";
+  const dirMultiplier = topSortDir === "asc" ? 1 : -1;
   const top = [...foods]
     .sort((a, b) => {
       const valA = isHealthMode ? (Number(a.healthScore) || 0) : (Number(a.impact) || 0);
       const valB = isHealthMode ? (Number(b.healthScore) || 0) : (Number(b.impact) || 0);
-      if (valB !== valA) return valB - valA;
+      if (valA !== valB) return (valA - valB) * dirMultiplier;
       return a.name.localeCompare(b.name);
     })
     .slice(0, 10);
@@ -1734,6 +1753,7 @@ window.addEventListener("load", () => {
   loadSettingsUI();
   syncColumnControls();
   syncTopMetricUI();
+  syncTopSortBtnUI();
   setSortDirection(getSortDirection());
   updateSortSummary(currentSortField, getSortDirection());
   updatePreview();
