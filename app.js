@@ -82,6 +82,7 @@ const WEEKLY_GUARDRAIL_LIMITS = [
 
 const COLS_STORAGE_KEY = "fht_visible_columns";
 const TOP_METRIC_STORAGE_KEY = "fht_top_metric";
+const PHOTOS_STORAGE_KEY = "fht_product_photos";
 const SERVING_GRAMS_PER_DAY_DIVISOR = 7 * 236.109032; // Aligns 9420.75 g/wk -> ~5.7 servings/day
 
 let tokenClient = null;
@@ -90,14 +91,24 @@ let foods = [];
 let lookupByName = {};
 let headerMap = {};
 let selectedFoodName = null;
+let detailPhotoIndex = 0;
+let currentDetailPhotos = [];
 let activeDashboardPanel = null; // "coverage" | "guardrail" | null
 let topMetric = localStorage.getItem(TOP_METRIC_STORAGE_KEY) || "impact";
 let currentSortField = "healthScore";
+let productPhotos = loadProductPhotos();
+const driveGalleryCache = {};
 let html5QrCode = null;
 
 // --- Helpers ---
 function normKey(val) {
   return String(val ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+function slugifyFoodName(val) {
+  return normKey(val)
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
 }
 
 function parseNum(val) {
@@ -137,11 +148,37 @@ function escapeHtml(str) {
   }[m]));
 }
 
+function loadProductPhotos() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(PHOTOS_STORAGE_KEY));
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function saveProductPhotos() {
+  try {
+    localStorage.setItem(PHOTOS_STORAGE_KEY, JSON.stringify(productPhotos));
+  } catch (_) {}
+}
+
+function normalizePhotoUrl(raw) {
+  const trimmed = String(raw ?? "").trim();
+  if (!trimmed) return "";
+  const driveMatch = trimmed.match(/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/);
+  if (driveMatch && driveMatch[1]) {
+    return `https://lh3.googleusercontent.com/d/${driveMatch[1]}`;
+  }
+  return trimmed;
+}
+
 // --- Settings, Top Metric & Column Visibility Persistence ---
 const getSettings = () => ({
   clientId: localStorage.getItem("fht_client_id") || "",
   sheetId: localStorage.getItem("fht_sheet_id") || "1X6ZyKBCrsx6eM8zWT15s_CDtFV4zZMlzCXpUoSsB54c",
-  sheetName: localStorage.getItem("fht_sheet_name") || "Overall"
+  sheetName: localStorage.getItem("fht_sheet_name") || "Overall",
+  driveFolder: localStorage.getItem("fht_drive_folder") || ""
 });
 
 function expandColumnToken(token) {
@@ -189,7 +226,6 @@ function syncColumnControls() {
   const visible = getVisibleColumns();
   const visibleSet = new Set(visible);
 
-  // Sync individual & group checkboxes
   document.querySelectorAll('#columnToggles input[type="checkbox"], #toggleNutrientsGroup, #toggleEnergyGroup, [data-col-checkbox]').forEach((cb) => {
     const token = cb.dataset.col || (cb.id === "toggleNutrientsGroup" ? "nutrients" : cb.id === "toggleEnergyGroup" ? "energy" : "");
     if (!token) return;
@@ -197,7 +233,6 @@ function syncColumnControls() {
     cb.checked = keys.length > 0 && keys.every((k) => visibleSet.has(k));
   });
 
-  // Sync toggle buttons (e.g., Quantities & Freq)
   document.querySelectorAll('#toggleQuantitiesGroupBtn, button[data-col], .col-toggle-btn[data-col]').forEach((btn) => {
     const token = btn.dataset.col || (btn.id === "toggleQuantitiesGroupBtn" ? "quantities" : "");
     if (!token) return;
@@ -284,9 +319,11 @@ function loadSettingsUI() {
   const clientEl = document.getElementById("clientIdInput");
   const sheetIdEl = document.getElementById("sheetIdInput");
   const sheetNameEl = document.getElementById("sheetNameInput");
+  const driveFolderEl = document.getElementById("driveFolderInput");
   if (clientEl) clientEl.value = s.clientId;
   if (sheetIdEl) sheetIdEl.value = s.sheetId;
   if (sheetNameEl) sheetNameEl.value = s.sheetName;
+  if (driveFolderEl) driveFolderEl.value = s.driveFolder;
   if (!s.clientId) {
     document.getElementById("settingsPanel")?.classList.remove("hidden");
   }
@@ -300,6 +337,7 @@ document.getElementById("saveSettingsBtn")?.addEventListener("click", () => {
   localStorage.setItem("fht_client_id", (document.getElementById("clientIdInput")?.value || "").trim());
   localStorage.setItem("fht_sheet_id", (document.getElementById("sheetIdInput")?.value || "").trim());
   localStorage.setItem("fht_sheet_name", (document.getElementById("sheetNameInput")?.value || "").trim() || "Overall");
+  localStorage.setItem("fht_drive_folder", (document.getElementById("driveFolderInput")?.value || "").trim());
   document.getElementById("settingsPanel")?.classList.add("hidden");
 
   if (accessToken) {
@@ -331,7 +369,7 @@ function initGoogleAuth() {
   });
 }
 
-function requestToken() {
+function requestToken(prompt = "") {
   const { clientId } = getSettings();
   if (!clientId) {
     document.getElementById("settingsPanel")?.classList.remove("hidden");
@@ -339,10 +377,10 @@ function requestToken() {
     return;
   }
   if (!tokenClient) initGoogleAuth();
-  tokenClient?.requestAccessToken({ prompt: "" });
+  tokenClient?.requestAccessToken({ prompt });
 }
 
-document.getElementById("authBtn")?.addEventListener("click", requestToken);
+document.getElementById("authBtn")?.addEventListener("click", () => requestToken(""));
 document.getElementById("refreshBtn")?.addEventListener("click", fetchSheetData);
 
 function setStatus(msg) {
@@ -528,7 +566,7 @@ async function appendFoodRow(item) {
   const row = new Array(11).fill("");
 
   row[0] = item.name;
-  row[1] = `${item.grams}g`;
+  row[1] = item.qtyLabel || `${item.grams}g`;
   row[2] = item.grams;
   row[3] = item.freq;
   row[4] = `=C${nextRow}*D${nextRow}`;
@@ -849,10 +887,12 @@ function compareFoods(a, b, field, dir) {
   return dir === "asc" ? diff : -diff;
 }
 
-// --- Rendering ---
+// --- Rendering & Score Tier Colors ---
 function scoreBadgeClass(score) {
-  if (score >= 70) return "badge-high";
-  if (score >= 45) return "badge-mid";
+  const n = Number(score);
+  if (!Number.isFinite(n)) return "badge-low";
+  if (n >= 75) return "badge-green";
+  if (n >= 50) return "badge-mid";
   return "badge-low";
 }
 
@@ -909,31 +949,205 @@ function getDetailMetricTone(key, kind, rawValue) {
   return "";
 }
 
-function renderDetailPanel() {
-  const panel = document.getElementById("productDetailPanel") || document.getElementById("detailPanel");
+// --- Google Drive Photos & Product Detail Panel ---
+async function fetchDrivePhotosForFood(productName) {
+  const key = normKey(productName);
+  if (!key || !accessToken) return [];
+  if (driveGalleryCache[key]) return driveGalleryCache[key];
+
+  const slug = slugifyFoodName(productName);
+  const terms = [productName, slug].filter(Boolean);
+  const qParts = terms.map((t) => `name contains '${String(t).replace(/'/g, "\\'")}' and mimeType contains 'image/' and trashed = false`);
+  const q = encodeURIComponent(`(${qParts.join(" or ")})`);
+  const url = `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,thumbnailLink)&pageSize=20`;
+
+  const res = await fetch(url, {
+    headers: { Authorization: `Bearer ${accessToken}` }
+  });
+  if (!res.ok) return [];
+  const data = await res.json();
+  const items = Array.isArray(data.files)
+    ? data.files.map((f) => ({
+      id: f.id,
+      name: f.name || productName,
+      url: `https://lh3.googleusercontent.com/d/${f.id}`
+    }))
+    : [];
+
+  driveGalleryCache[key] = items;
+  return items;
+}
+
+async function uploadPhotoToGoogleDrive(file, productName) {
+  if (!accessToken) {
+    requestToken("consent");
+    throw new Error("Sign in with Google to upload photos to Drive.");
+  }
+
+  const { driveFolder } = getSettings();
+  const safeSlug = slugifyFoodName(productName) || "food";
+  const ext = (file.name.split(".").pop() || "jpg").toLowerCase().replace(/[^a-z0-9]/g, "") || "jpg";
+  const metadata = { name: `${safeSlug}-${Date.now()}.${ext}` };
+  if (driveFolder && /^[a-zA-Z0-9_-]{10,}$/.test(driveFolder.trim()) && !driveFolder.includes("/")) {
+    metadata.parents = [driveFolder.trim()];
+  }
+
+  const form = new FormData();
+  form.append("metadata", new Blob([JSON.stringify(metadata)], { type: "application/json" }));
+  form.append("file", file);
+
+  const uploadRes = await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${accessToken}` },
+    body: form
+  });
+  const uploadData = await uploadRes.json();
+  if (!uploadRes.ok || !uploadData.id) {
+    throw new Error(uploadData.error?.message || "Drive upload failed.");
+  }
+
+  await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(uploadData.id)}/permissions`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({ role: "reader", type: "anyone" })
+  }).catch(() => {});
+
+  delete driveGalleryCache[normKey(productName)];
+  return `https://lh3.googleusercontent.com/d/${uploadData.id}`;
+}
+
+function openProductDetail(foodName) {
+  if (selectedFoodName !== foodName) {
+    detailPhotoIndex = 0;
+  }
+  selectedFoodName = foodName;
+  renderDetailPanel();
+  renderCatalog();
+}
+
+function closeProductDetail() {
+  selectedFoodName = null;
+  detailPhotoIndex = 0;
+  currentDetailPhotos = [];
+  document.getElementById("productDetailPanel")?.classList.add("hidden");
+  document.getElementById("catalogLayout")?.classList.remove("has-detail");
+  renderCatalog();
+}
+
+document.getElementById("closeDetailBtn")?.addEventListener("click", closeProductDetail);
+
+async function renderDetailPanel() {
+  const panel = document.getElementById("productDetailPanel");
+  const layout = document.getElementById("catalogLayout");
   if (!panel) return;
+
   const food = foods.find((f) => f.name === selectedFoodName);
   if (!food) {
     panel.classList.add("hidden");
+    layout?.classList.remove("has-detail");
     return;
   }
 
   panel.classList.remove("hidden");
+  layout?.classList.add("has-detail");
+
   setText("detailProductName", food.name);
-  setText("detailFoodName", food.name);
+  setText("detailSubMeta", `Qty: ${food.qtyLabel || "—"} • Portion: ${formatMetricVal(food.grams)}g • Freq: ${formatMetricVal(food.freq)}/wk • Weekly: ${formatMetricVal(getEffectiveWeeklyGrams(food))}g/wk`);
+
+  const manualUrl = productPhotos[normKey(food.name)] || "";
+  const urlInputEl = document.getElementById("detailPhotoUrlInput");
+  if (urlInputEl) urlInputEl.value = manualUrl;
+
+  const photos = [];
+  if (manualUrl) {
+    photos.push({ name: "Saved photo", url: manualUrl });
+  }
+  if (accessToken) {
+    try {
+      const drivePhotos = await fetchDrivePhotosForFood(food.name);
+      for (const dp of drivePhotos) {
+        if (!photos.some((p) => p.url === dp.url)) {
+          photos.push(dp);
+        }
+      }
+    } catch (_) {}
+  }
+
+  currentDetailPhotos = photos;
+  const galleryEl = document.getElementById("detailPhotoGallery");
+  const placeholderEl = document.getElementById("detailPhotoPlaceholder");
+
+  if (galleryEl && placeholderEl) {
+    if (photos.length > 0) {
+      if (detailPhotoIndex < 0 || detailPhotoIndex >= photos.length) {
+        detailPhotoIndex = 0;
+      }
+      const activePhoto = photos[detailPhotoIndex];
+      const hasMultiple = photos.length > 1;
+
+      const thumbsHtml = hasMultiple
+        ? `<div class="detail-thumb-strip">${photos.map((p, idx) => `
+            <button type="button" class="detail-mini-thumb-btn ${idx === detailPhotoIndex ? "active" : ""}" data-photo-idx="${idx}" title="${escapeHtml(p.name)}">
+              <img src="${escapeHtml(p.url)}" alt="${escapeHtml(p.name)}" />
+            </button>
+          `).join("")}</div>`
+        : "";
+
+      galleryEl.innerHTML = `
+        <div class="detail-carousel-stage">
+          ${hasMultiple ? `<button type="button" id="prevPhotoBtn" class="detail-nav-btn detail-nav-prev" title="Previous photo">‹</button>` : ""}
+          <img src="${escapeHtml(activePhoto.url)}" alt="${escapeHtml(activePhoto.name)}" class="detail-photo-main" title="Double-click to enlarge" />
+          ${hasMultiple ? `<button type="button" id="nextPhotoBtn" class="detail-nav-btn detail-nav-next" title="Next photo">›</button>` : ""}
+        </div>
+        <div class="detail-carousel-bar">
+          <span class="detail-photo-caption">${escapeHtml(activePhoto.name)}</span>
+          <span class="detail-photo-counter">${detailPhotoIndex + 1} / ${photos.length}</span>
+        </div>
+        ${thumbsHtml}
+      `;
+      galleryEl.classList.remove("hidden");
+      placeholderEl.classList.add("hidden");
+
+      document.getElementById("prevPhotoBtn")?.addEventListener("click", () => {
+        detailPhotoIndex = (detailPhotoIndex - 1 + photos.length) % photos.length;
+        renderDetailPanel();
+      });
+      document.getElementById("nextPhotoBtn")?.addEventListener("click", () => {
+        detailPhotoIndex = (detailPhotoIndex + 1) % photos.length;
+        renderDetailPanel();
+      });
+      galleryEl.querySelector(".detail-photo-main")?.addEventListener("dblclick", () => {
+        openPhotoLightbox(detailPhotoIndex);
+      });
+      galleryEl.querySelectorAll(".detail-mini-thumb-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          detailPhotoIndex = Number(btn.dataset.photoIdx) || 0;
+          renderDetailPanel();
+        });
+      });
+    } else {
+      detailPhotoIndex = 0;
+      galleryEl.innerHTML = "";
+      galleryEl.classList.add("hidden");
+      placeholderEl.classList.remove("hidden");
+    }
+  }
 
   const lookup = lookupByName[normKey(food.name)] || {};
   const infoRows = [
+    { label: "Quantity Label", val: food.qtyLabel || "—", rowClass: "" },
+    { label: "Quantity (grams)", val: formatMetricVal(food.grams), rowClass: "" },
+    { label: "Frequency (per week)", val: formatMetricVal(food.freq), rowClass: "" },
+    { label: "Weekly Quantity (g)", val: formatMetricVal(getEffectiveWeeklyGrams(food)), rowClass: "" },
     { label: "Nutri-Score", val: food.nutri, rowClass: "" },
     { label: "Yuka Score", val: food.yuka, rowClass: "" },
     { label: "Open Food Facts", val: food.off, rowClass: "" },
     { label: "Epi Score", val: food.epi, rowClass: "" },
     { label: "Health Score", val: Number(food.healthScore).toFixed(1), rowClass: "" },
     { label: "Dietary Impact", val: Number(food.impact).toFixed(1), rowClass: "" },
-    { label: "Quantity Label", val: food.qtyLabel || "—", rowClass: "" },
-    { label: "Portion (g)", val: formatMetricVal(food.grams), rowClass: "" },
-    { label: "Frequency (/wk)", val: formatMetricVal(food.freq), rowClass: "" },
-    { label: "Weekly Qty (g)", val: formatMetricVal(getEffectiveWeeklyGrams(food)), rowClass: "" },
     ...NUTRIENT_COLUMNS.map((c) => ({
       label: c.label,
       val: formatMetricVal(lookup[c.key]),
@@ -961,8 +1175,181 @@ function renderDetailPanel() {
       </table>
     `;
   }
+
+  requestAnimationFrame(syncTopScrollBar);
 }
 
+// Photo URL / File / Remove handlers
+document.getElementById("savePhotoUrlBtn")?.addEventListener("click", () => {
+  const food = foods.find((f) => f.name === selectedFoodName);
+  if (!food) return;
+  const rawUrl = document.getElementById("detailPhotoUrlInput")?.value || "";
+  const normalized = normalizePhotoUrl(rawUrl);
+  const key = normKey(food.name);
+  if (normalized) {
+    productPhotos[key] = normalized;
+  } else {
+    delete productPhotos[key];
+  }
+  saveProductPhotos();
+  setText("detailPhotoStatus", normalized ? "Photo saved." : "Photo cleared.");
+  renderDetailPanel();
+});
+
+document.getElementById("detailPhotoFileInput")?.addEventListener("change", async (e) => {
+  const file = e.target.files?.[0];
+  const food = foods.find((f) => f.name === selectedFoodName);
+  if (!file || !food) return;
+
+  setText("detailPhotoStatus", "Uploading photo...");
+  try {
+    let url = "";
+    if (accessToken) {
+      url = await uploadPhotoToGoogleDrive(file, food.name);
+    } else {
+      url = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = () => reject(new Error("Could not read file."));
+        reader.readAsDataURL(file);
+      });
+    }
+    productPhotos[normKey(food.name)] = url;
+    saveProductPhotos();
+    setText("detailPhotoStatus", "Photo attached.");
+    renderDetailPanel();
+  } catch (err) {
+    setText("detailPhotoStatus", err.message || "Photo upload failed.");
+  } finally {
+    e.target.value = "";
+  }
+});
+
+document.getElementById("removePhotoBtn")?.addEventListener("click", () => {
+  const food = foods.find((f) => f.name === selectedFoodName);
+  if (!food) return;
+  delete productPhotos[normKey(food.name)];
+  saveProductPhotos();
+  setText("detailPhotoStatus", "Saved photo removed.");
+  renderDetailPanel();
+});
+
+document.getElementById("removeAllPhotosBtn")?.addEventListener("click", () => {
+  const food = foods.find((f) => f.name === selectedFoodName);
+  if (!food) return;
+  const key = normKey(food.name);
+  delete productPhotos[key];
+  delete driveGalleryCache[key];
+  detailPhotoIndex = 0;
+  saveProductPhotos();
+  setText("detailPhotoStatus", "All local gallery photos cleared.");
+  renderDetailPanel();
+});
+
+// --- Lightbox Pop-Up ---
+function syncPhotoLightboxView() {
+  const modal = document.getElementById("photoLightboxModal");
+  const imgEl = document.getElementById("photoLightboxImg");
+  const captionEl = document.getElementById("photoLightboxCaption");
+  const counterEl = document.getElementById("photoLightboxCounter");
+  const prevBtn = document.getElementById("lightboxPrevBtn");
+  const nextBtn = document.getElementById("lightboxNextBtn");
+
+  if (!modal || !imgEl || modal.classList.contains("hidden")) return;
+  if (!currentDetailPhotos.length) {
+    closePhotoLightbox();
+    return;
+  }
+
+  if (detailPhotoIndex < 0 || detailPhotoIndex >= currentDetailPhotos.length) {
+    detailPhotoIndex = 0;
+  }
+
+  const activePhoto = currentDetailPhotos[detailPhotoIndex];
+  const hasMultiple = currentDetailPhotos.length > 1;
+
+  imgEl.src = activePhoto.url;
+  imgEl.alt = activePhoto.name;
+  if (captionEl) captionEl.textContent = activePhoto.name;
+  if (counterEl) counterEl.textContent = `${detailPhotoIndex + 1} / ${currentDetailPhotos.length}`;
+
+  prevBtn?.classList.toggle("hidden", !hasMultiple);
+  nextBtn?.classList.toggle("hidden", !hasMultiple);
+}
+
+function openPhotoLightbox(startIndex = detailPhotoIndex) {
+  if (!currentDetailPhotos.length) return;
+  detailPhotoIndex = Math.max(0, Math.min(startIndex, currentDetailPhotos.length - 1));
+  const modal = document.getElementById("photoLightboxModal");
+  if (!modal) return;
+  modal.classList.remove("hidden");
+  syncPhotoLightboxView();
+}
+
+function closePhotoLightbox() {
+  const modal = document.getElementById("photoLightboxModal");
+  const imgEl = document.getElementById("photoLightboxImg");
+  if (modal) modal.classList.add("hidden");
+  if (imgEl) imgEl.src = "";
+}
+
+function stepPhotoLightbox(delta) {
+  if (currentDetailPhotos.length <= 1) return;
+  detailPhotoIndex = (detailPhotoIndex + delta + currentDetailPhotos.length) % currentDetailPhotos.length;
+  syncPhotoLightboxView();
+  renderDetailPanel();
+}
+
+document.getElementById("closeLightboxBtn")?.addEventListener("click", closePhotoLightbox);
+document.getElementById("photoLightboxModal")?.addEventListener("click", (e) => {
+  if (e.target.id === "photoLightboxModal") closePhotoLightbox();
+});
+document.getElementById("lightboxPrevBtn")?.addEventListener("click", () => stepPhotoLightbox(-1));
+document.getElementById("lightboxNextBtn")?.addEventListener("click", () => stepPhotoLightbox(1));
+
+document.addEventListener("keydown", (e) => {
+  const modal = document.getElementById("photoLightboxModal");
+  if (!modal || modal.classList.contains("hidden")) return;
+  if (e.key === "Escape") closePhotoLightbox();
+  else if (e.key === "ArrowLeft") stepPhotoLightbox(-1);
+  else if (e.key === "ArrowRight") stepPhotoLightbox(1);
+});
+
+// --- Top Horizontal Scrollbar Sync ---
+function syncTopScrollBar() {
+  const topBar = document.getElementById("topScrollBar");
+  const topInner = document.getElementById("topScrollInner");
+  const wrap = document.getElementById("foodList");
+  if (!topBar || !topInner || !wrap) return;
+
+  const scrollWidth = wrap.scrollWidth;
+  const clientWidth = wrap.clientWidth;
+  if (scrollWidth > clientWidth + 2) {
+    topBar.classList.remove("hidden");
+    topInner.style.width = `${scrollWidth}px`;
+    topBar.scrollLeft = wrap.scrollLeft;
+  } else {
+    topBar.classList.add("hidden");
+  }
+}
+
+document.getElementById("topScrollBar")?.addEventListener("scroll", (e) => {
+  const wrap = document.getElementById("foodList");
+  if (wrap && Math.abs(wrap.scrollLeft - e.currentTarget.scrollLeft) > 1) {
+    wrap.scrollLeft = e.currentTarget.scrollLeft;
+  }
+});
+
+document.getElementById("foodList")?.addEventListener("scroll", (e) => {
+  const topBar = document.getElementById("topScrollBar");
+  if (topBar && Math.abs(topBar.scrollLeft - e.currentTarget.scrollLeft) > 1) {
+    topBar.scrollLeft = e.currentTarget.scrollLeft;
+  }
+});
+
+window.addEventListener("resize", syncTopScrollBar);
+
+// --- Dashboard & Catalog Rendering ---
 function renderApp() {
   setText("foodCount", foods.length);
   syncTopMetricUI();
@@ -1006,7 +1393,6 @@ function renderApp() {
     null
   );
 
-  // Rank Top 10 strictly by selected index (Dietary Impact or Health Score), descending
   const isHealthMode = topMetric === "healthScore";
   const top = [...foods]
     .sort((a, b) => {
@@ -1075,6 +1461,7 @@ function renderCatalog() {
 
   if (filtered.length === 0) {
     listEl.innerHTML = `<p class="hint" style="padding:12px;">No matching foods found.</p>`;
+    syncTopScrollBar();
     return;
   }
 
@@ -1092,9 +1479,10 @@ function renderCatalog() {
 
   const bodyRows = filtered.map((f) => {
     const metricCells = visibleCols.map((key) => renderColumnCell(f, key)).join("");
+    const isSelected = selectedFoodName === f.name;
     return `
-      <tr data-food="${escapeHtml(f.name)}" style="cursor:pointer;">
-        <td><strong>${escapeHtml(f.name)}</strong></td>
+      <tr data-food="${escapeHtml(f.name)}" class="${isSelected ? "selected-row" : ""}" style="cursor:pointer;">
+        <td><button type="button" class="food-name-link" data-open-food="${escapeHtml(f.name)}">${escapeHtml(f.name)}</button></td>
         ${metricCells}
       </tr>
     `;
@@ -1131,12 +1519,20 @@ function renderCatalog() {
     });
   });
 
-  listEl.querySelectorAll("tbody tr[data-food]").forEach((tr) => {
-    tr.addEventListener("click", () => {
-      selectedFoodName = tr.dataset.food || null;
-      renderDetailPanel();
+  listEl.querySelectorAll("[data-open-food]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openProductDetail(btn.dataset.openFood || "");
     });
   });
+
+  listEl.querySelectorAll("tbody tr[data-food]").forEach((tr) => {
+    tr.addEventListener("click", () => {
+      openProductDetail(tr.dataset.food || "");
+    });
+  });
+
+  requestAnimationFrame(syncTopScrollBar);
 }
 
 // Individual column checkboxes
@@ -1231,6 +1627,12 @@ function updatePreview() {
   document.getElementById(id)?.addEventListener("input", updatePreview);
 });
 
+document.getElementById("gSalt")?.addEventListener("input", (e) => {
+  const saltVal = parseFloat(e.currentTarget.value);
+  const sodiumMg = Number.isFinite(saltVal) && saltVal > 0 ? saltVal * 400 : 0;
+  setText("saltToSodiumHint", `= ${Math.round(sodiumMg)} mg sodium`);
+});
+
 document.getElementById("addFoodForm")?.addEventListener("submit", async (e) => {
   e.preventDefault();
   const nutri = document.getElementById("fNutri").value;
@@ -1239,6 +1641,7 @@ document.getElementById("addFoodForm")?.addEventListener("submit", async (e) => 
   const epi = parseFloat(document.getElementById("fEpi").value);
   const item = {
     name: document.getElementById("fName").value.trim(),
+    qtyLabel: (document.getElementById("fQtyLabel")?.value || "").trim(),
     nutri,
     yuka,
     off,
@@ -1249,6 +1652,7 @@ document.getElementById("addFoodForm")?.addEventListener("submit", async (e) => 
   };
   await appendFoodRow(item);
   e.target.reset();
+  setText("saltToSodiumHint", "= 0 mg sodium");
   updatePreview();
 });
 
@@ -1317,6 +1721,9 @@ async function lookupOpenFoodFacts(barcode) {
 function switchTab(tabName) {
   document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.dataset.tab === tabName));
   document.querySelectorAll(".tab-content").forEach((c) => c.classList.toggle("active", c.id === `tab-${tabName}`));
+  if (tabName === "catalog") {
+    requestAnimationFrame(syncTopScrollBar);
+  }
 }
 
 document.querySelectorAll(".tab").forEach((btn) => {
