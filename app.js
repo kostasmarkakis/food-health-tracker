@@ -9,6 +9,7 @@ const CORE_COLUMNS = [
   { key: "off", label: "OFF" },
   { key: "epi", label: "Epi Score" },
   { key: "healthScore", label: "Health Score" },
+  { key: "weeklyGrams", label: "Weekly Qty (g)" },
   { key: "impact", label: "Dietary Impact" }
 ];
 
@@ -1786,6 +1787,9 @@ function renderColumnCell(food, colKey, isSortedCol, isFilteredCol) {
   if (colKey === "healthScore") {
     const val = Number(food.healthScore);
     return `<td${cls}><span class="badge ${scoreBadgeClass(val)}">${val.toFixed(1)}</span></td>`;
+  }
+  if (colKey === "weeklyGrams") {
+    return `<td${cls}>${formatMetricVal(food.weeklyGrams)}</td>`;
   }
   if (colKey === "impact") {
     return `<td${cls}>${Number(food.impact).toFixed(1)}</td>`;

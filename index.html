@@ -3,56 +3,57 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="theme-color" content="#0f172a" />
   <title>Food Health Tracker</title>
   <link rel="manifest" href="manifest.json" />
-  <link rel="stylesheet" href="style.css" />
+  <meta name="theme-color" content="#16a34a" />
+  <link rel="stylesheet" href="styles.css" />
   <script src="https://accounts.google.com/gsi/client" async defer></script>
-  <script src="https://unpkg.com/html5-qrcode" defer></script>
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
 </head>
 <body>
   <header class="topbar">
     <div>
-      <h1>🥗 Food Health Tracker</h1>
+      <h1>Food Health Tracker</h1>
       <p id="syncStatus" class="subtitle">Not connected to Google Sheets</p>
     </div>
-    <div class="auth-actions">
+    <div class="header-actions">
       <button id="authBtn" class="btn btn-primary">Sign in with Google</button>
-      <button id="refreshBtn" class="btn btn-secondary" title="Sync now">↻</button>
-      <button id="settingsToggleBtn" class="btn btn-ghost" title="Settings">⚙</button>
+      <button id="settingsToggleBtn" class="btn btn-ghost" title="Settings">⚙️</button>
     </div>
   </header>
 
-  <section id="settingsPanel" class="card hidden">
+  <!-- Settings Drawer -->
+  <section id="settingsPanel" class="card settings-panel hidden">
     <h2>Connection Settings</h2>
     <label>
       Google OAuth Client ID
       <input type="text" id="clientIdInput" placeholder="xxxx.apps.googleusercontent.com" />
     </label>
     <label>
-      Google Sheet ID
-      <input type="text" id="sheetIdInput" placeholder="Spreadsheet ID from sheet URL" />
+      Spreadsheet ID
+      <input type="text" id="sheetIdInput" placeholder="1X6ZyKBCrsx6eM8zWT15s_CDtFV4zZMlzCXpUoSsB54c" />
     </label>
     <label>
-      Sheet Tab Name
+      Sheet / Tab Name
       <input type="text" id="sheetNameInput" value="Overall" />
     </label>
     <label>
-      Google Drive Folder Name or ID for Product Photos (Optional)
-      <input type="text" id="driveFolderInput" placeholder="e.g., Food Photos or leave blank for root" />
+      Drive Photo Folder Path or ID (optional)
+      <input type="text" id="driveFolderInput" placeholder="e.g., Food Photos/Catalog or Drive folder ID" />
     </label>
-    <button id="saveSettingsBtn" class="btn btn-primary">Save Settings</button>
+    <button id="saveSettingsBtn" class="btn btn-secondary">Save Settings</button>
   </section>
 
+  <!-- Navigation Tabs -->
   <nav class="tabs">
     <button class="tab active" data-tab="dashboard">Dashboard</button>
     <button class="tab" data-tab="catalog">Foods (<span id="foodCount">0</span>)</button>
     <button class="tab" data-tab="add">+ Add Food</button>
   </nav>
 
-  <!-- DASHBOARD TAB -->
+  <!-- Dashboard View -->
   <main id="tab-dashboard" class="tab-content active">
-    <section class="kpi-grid">
+    <div class="kpi-grid">
       <div class="card kpi">
         <span class="kpi-label">Overall Health Score</span>
         <strong id="overallHealthScore" class="kpi-value">—</strong>
@@ -61,12 +62,12 @@
         <span class="kpi-label">Food Quality Score</span>
         <strong id="foodQualityScore" class="kpi-value">—</strong>
       </div>
-      <div class="card kpi kpi-interactive" id="nutrientKpiCard" role="button" tabindex="0" aria-expanded="false" title="Click to toggle Coverage Ratio breakdown">
-        <span class="kpi-label">Nutrient Completeness <span class="kpi-toggle-hint">▾</span></span>
+      <div id="nutrientKpiCard" class="card kpi kpi-interactive" role="button" tabindex="0" aria-expanded="false" title="Click to toggle Coverage Ratio breakdown">
+        <span class="kpi-label">Nutrient Completeness</span>
         <strong id="nutrientCompletenessScore" class="kpi-value">—</strong>
       </div>
-      <div class="card kpi kpi-interactive" id="guardrailKpiCard" role="button" tabindex="0" aria-expanded="false" title="Click to toggle Guardrail Adherence breakdown">
-        <span class="kpi-label">Guardrail Score <span class="kpi-toggle-hint">▾</span></span>
+      <div id="guardrailKpiCard" class="card kpi kpi-interactive" role="button" tabindex="0" aria-expanded="false" title="Click to toggle Guardrail Adherence breakdown">
+        <span class="kpi-label">Guardrail Score</span>
         <strong id="guardrailScore" class="kpi-value">—</strong>
       </div>
       <div class="card kpi">
@@ -74,233 +75,233 @@
         <strong id="servingsPerDay" class="kpi-value">—</strong>
       </div>
       <div class="card kpi">
-        <span class="kpi-label">Tracked Items</span>
+        <span class="kpi-label">Tracked Foods</span>
         <strong id="totalItems" class="kpi-value">0</strong>
       </div>
-    </section>
+    </div>
 
-    <section id="coverageRatioPanel" class="card breakdown-panel hidden" aria-label="Coverage Ratio breakdown">
-      <div class="breakdown-header">
+    <!-- Expandable Coverage Ratio Breakdown Panel -->
+    <section id="coverageRatioPanel" class="card breakdown-panel hidden" aria-label="Nutrient Coverage Ratio Breakdown">
+      <div class="card-header">
         <div>
-          <h2>Coverage Ratio (Nutrients Tab)</h2>
-          <p class="hint breakdown-hint">Weekly intake vs. target • &lt;50 purple · 50–75 red · 75–99 orange · 100–110 blue · 110+ green</p>
+          <h2>Coverage Ratio by Nutrient</h2>
+          <p class="subtitle">Weekly intake vs. weekly target (%)</p>
         </div>
         <button type="button" class="btn btn-ghost breakdown-close-btn" data-close-panel="coverage" title="Close">✕</button>
       </div>
       <div id="coverageRatioList" class="breakdown-grid"></div>
     </section>
 
-    <section id="guardrailAdherencePanel" class="card breakdown-panel hidden" aria-label="Guardrail Adherence Score breakdown">
-      <div class="breakdown-header">
+    <!-- Expandable Guardrail Adherence Breakdown Panel -->
+    <section id="guardrailAdherencePanel" class="card breakdown-panel hidden" aria-label="Guardrail Adherence Score Breakdown">
+      <div class="card-header">
         <div>
-          <h2>Adherence Score (Guardrails Tab)</h2>
-          <p class="hint breakdown-hint">Weekly limit adherence • &lt;50 purple · 50–75 red · 75–99 orange · 100–110 blue · 110+ green</p>
+          <h2>Guardrail Adherence Score</h2>
+          <p class="subtitle">Weekly intake vs. weekly guardrail limit</p>
         </div>
         <button type="button" class="btn btn-ghost breakdown-close-btn" data-close-panel="guardrail" title="Close">✕</button>
       </div>
       <div id="guardrailAdherenceList" class="breakdown-grid"></div>
     </section>
 
-    <section class="card">
-      <div class="top-foods-header">
+    <div class="card">
+      <div class="card-header">
         <h2>Top Weekly Drivers</h2>
-        <div class="top-foods-controls">
-          <select id="topMetricSelect" aria-label="Top weekly drivers metric">
+        <div class="row-actions">
+          <select id="topMetricSelect" aria-label="Rank Top 10 by">
             <option value="impact" selected>Dietary Impact</option>
             <option value="healthScore">Health Score</option>
           </select>
-          <button type="button" id="topSortDirBtn" class="btn btn-secondary" data-dir="desc" title="Toggle sort order">↓ Desc</button>
+          <button type="button" id="topSortDirBtn" class="btn btn-ghost" data-dir="desc" title="Toggle Top 10 sort direction">↓ Desc</button>
+          <button id="refreshBtn" class="btn btn-ghost">↻ Sync</button>
         </div>
       </div>
       <div id="topFoodsList" class="list"></div>
-    </section>
+    </div>
   </main>
 
-  <!-- CATALOG TAB -->
+  <!-- Catalog View -->
   <main id="tab-catalog" class="tab-content">
     <div id="catalogLayout" class="catalog-layout">
-      <div class="catalog-main">
-        <section class="card">
-          <div class="catalog-top-row">
-            <input type="search" id="searchInput" placeholder="Search food by name..." />
-            <div class="sort-controls">
-              <label class="inline-field">
-                Sorted By
-                <div id="sortSummaryBadge" class="sort-summary-badge"><strong>Health Score ↓</strong></div>
-              </label>
-              <button id="sortDirBtn" class="btn btn-secondary" data-dir="desc" title="Toggle sort order">↓ Desc</button>
-              <button id="resetFiltersBtn" class="btn btn-ghost" title="Reset all filters">Reset</button>
-            </div>
-          </div>
-
-          <div class="catalog-meta-bar">
-            <span id="filteredCount" class="hint">Showing 0 foods</span>
-          </div>
-
-          <div class="catalog-workspace">
-            <aside class="catalog-options-sidebar">
-              <details class="filter-drawer" open>
-                <summary>Column Filters</summary>
-                <div class="filter-list">
-                  <div class="filter-row" data-filter-col="nutri">
-                    <div class="filter-row-head">
-                      <span class="filter-row-label">Nutri-Score</span>
-                      <span id="badgeNutri" class="filter-active-badge hidden"></span>
-                    </div>
-                    <select id="filterNutri">
-                      <option value="ALL">All Nutri-Scores</option>
-                      <option value="A">Nutri A</option>
-                      <option value="B">Nutri B</option>
-                      <option value="C">Nutri C</option>
-                      <option value="D">Nutri D</option>
-                      <option value="E">Nutri E</option>
-                    </select>
-                  </div>
-
-                  <div class="filter-row" data-filter-col="yuka">
-                    <div class="filter-row-head">
-                      <span class="filter-row-label">Yuka</span>
-                      <span id="badgeYuka" class="filter-active-badge hidden"></span>
-                    </div>
-                    <div class="op-val-group">
-                      <select id="opYuka">
-                        <option value="any">Any</option>
-                        <option value="gte">≥</option>
-                        <option value="lte">≤</option>
-                      </select>
-                      <input type="number" id="valYuka" placeholder="0–100" min="0" max="100" step="any" />
-                    </div>
-                  </div>
-
-                  <div class="filter-row" data-filter-col="off">
-                    <div class="filter-row-head">
-                      <span class="filter-row-label">OFF</span>
-                      <span id="badgeOff" class="filter-active-badge hidden"></span>
-                    </div>
-                    <div class="op-val-group">
-                      <select id="opOff">
-                        <option value="any">Any</option>
-                        <option value="gte">≥</option>
-                        <option value="lte">≤</option>
-                      </select>
-                      <input type="number" id="valOff" placeholder="0–100" min="0" max="100" step="any" />
-                    </div>
-                  </div>
-
-                  <div class="filter-row" data-filter-col="epi">
-                    <div class="filter-row-head">
-                      <span class="filter-row-label">Epi Score</span>
-                      <span id="badgeEpi" class="filter-active-badge hidden"></span>
-                    </div>
-                    <div class="op-val-group">
-                      <select id="opEpi">
-                        <option value="any">Any</option>
-                        <option value="gte">≥</option>
-                        <option value="lte">≤</option>
-                      </select>
-                      <input type="number" id="valEpi" placeholder="0–100" min="0" max="100" step="any" />
-                    </div>
-                  </div>
-
-                  <div class="filter-row" data-filter-col="healthScore">
-                    <div class="filter-row-head">
-                      <span class="filter-row-label">Health Score</span>
-                      <span id="badgeHealth" class="filter-active-badge hidden"></span>
-                    </div>
-                    <div class="op-val-group">
-                      <select id="opHealth">
-                        <option value="any">Any</option>
-                        <option value="gte">≥</option>
-                        <option value="lte">≤</option>
-                      </select>
-                      <input type="number" id="valHealth" placeholder="0–100" min="0" max="100" step="any" />
-                    </div>
-                  </div>
-
-                  <div class="filter-row" data-filter-col="impact">
-                    <div class="filter-row-head">
-                      <span class="filter-row-label">Dietary Impact</span>
-                      <span id="badgeImpact" class="filter-active-badge hidden"></span>
-                    </div>
-                    <div class="op-val-group">
-                      <select id="opImpact">
-                        <option value="any">Any</option>
-                        <option value="gte">≥</option>
-                        <option value="lte">≤</option>
-                      </select>
-                      <input type="number" id="valImpact" placeholder="e.g. 10" step="any" />
-                    </div>
-                  </div>
-                </div>
-              </details>
-
-              <details class="filter-drawer" open>
-                <summary>Visible Columns</summary>
-                <div id="columnToggles" class="column-toggle-list">
-                  <label class="col-toggle-item"><input type="checkbox" data-col="nutri" checked /> Nutri</label>
-                  <label class="col-toggle-item"><input type="checkbox" data-col="yuka" checked /> Yuka</label>
-                  <label class="col-toggle-item"><input type="checkbox" data-col="off" checked /> OFF</label>
-                  <label class="col-toggle-item"><input type="checkbox" data-col="epi" checked /> Epi Score</label>
-                  <label class="col-toggle-item"><input type="checkbox" data-col="healthScore" checked /> Health Score</label>
-                  <label class="col-toggle-item"><input type="checkbox" data-col="impact" checked /> Dietary Impact</label>
-                </div>
-
-                <div class="column-group-toggles">
-                  <label class="col-toggle-item col-group-toggle">
-                    <input type="checkbox" id="toggleNutrientsGroup" />
-                    <span>Nutrients <small>(per 100g)</small></span>
-                  </label>
-                  <label class="col-toggle-item col-group-toggle">
-                    <input type="checkbox" id="toggleEnergyGroup" />
-                    <span>Guardrails <small>(per 100g)</small></span>
-                  </label>
-                </div>
-              </details>
-            </aside>
-
-            <div class="catalog-table-column">
-              <div id="topScrollBar" class="top-scrollbar hidden" aria-hidden="true">
-                <div id="topScrollInner" class="top-scrollbar-inner"></div>
-              </div>
-              <div id="foodList" class="table-wrap"></div>
-            </div>
-          </div>
-        </section>
-      </div>
-
-      <!-- RIGHT-HAND PRODUCT DETAIL PANEL -->
-      <aside id="productDetailPanel" class="card detail-panel hidden" aria-live="polite">
-        <div class="detail-panel-header">
-          <div>
-            <h2 id="detailProductName">Product Details</h2>
-            <p id="detailSubMeta" class="hint detail-submeta"></p>
-          </div>
-          <button type="button" id="closeDetailBtn" class="btn btn-ghost detail-close-btn" title="Close detail panel">✕</button>
+      <aside class="card filter-sidebar">
+        <div class="filter-sidebar-header">
+          <h2>Filters</h2>
+          <button id="resetFiltersBtn" class="btn btn-ghost" type="button">Reset</button>
         </div>
 
-        <div class="detail-photo-section">
-          <div class="detail-photo-box" id="detailPhotoBox">
-            <div id="detailPhotoGallery" class="detail-photo-gallery hidden"></div>
-            <div id="detailPhotoPlaceholder" class="detail-photo-placeholder">No photo yet</div>
-          </div>
+        <div class="filter-group">
+          <label class="filter-label" for="searchInput">Search</label>
+          <input type="search" id="searchInput" placeholder="Search food name..." />
+        </div>
 
-          <div class="detail-upload-controls">
-            <label class="btn btn-secondary detail-file-btn">
-              📤 Upload to Google Drive
-              <input type="file" id="detailPhotoFileInput" accept="image/*" class="hidden" />
-            </label>
-            <button type="button" id="removePhotoBtn" class="btn btn-ghost">Remove</button>
-            <button type="button" id="removeAllPhotosBtn" class="btn btn-ghost">Remove All</button>
+        <div class="filter-group">
+          <span class="filter-label">Sort Order</span>
+          <div class="sort-controls">
+            <span id="sortSummaryBadge" class="sort-summary-badge"><strong>Health Score ↓</strong></span>
+            <button id="sortDirBtn" class="btn btn-ghost" type="button" data-dir="desc" title="Toggle sort direction">↓ Desc</button>
           </div>
+        </div>
 
-          <label class="inline-field detail-url-field">
-            Photo URL or Google Drive Link
-            <div class="detail-url-row">
-              <input type="url" id="detailPhotoUrlInput" placeholder="https://drive.google.com/file/d/... or image URL" />
-              <button type="button" id="savePhotoUrlBtn" class="btn btn-primary">Save</button>
+        <div class="filter-group">
+          <span class="filter-label">Column Filters</span>
+
+          <div class="filter-row" data-filter-col="nutri">
+            <div class="filter-row-head">
+              <label for="filterNutri">Nutri-Score</label>
+              <span id="badgeNutri" class="filter-active-badge hidden"></span>
             </div>
-          </label>
-          <p id="detailPhotoStatus" class="hint detail-photo-status"></p>
+            <select id="filterNutri">
+              <option value="ALL">All Grades</option>
+              <option value="A">Grade A</option>
+              <option value="B">Grade B</option>
+              <option value="C">Grade C</option>
+              <option value="D">Grade D</option>
+              <option value="E">Grade E</option>
+            </select>
+          </div>
+
+          <div class="filter-row" data-filter-col="yuka">
+            <div class="filter-row-head">
+              <label for="valYuka">Yuka Score</label>
+              <span id="badgeYuka" class="filter-active-badge hidden"></span>
+            </div>
+            <div class="threshold-row">
+              <select id="opYuka" aria-label="Yuka operator">
+                <option value="any">Any</option>
+                <option value="gte">&gt;=</option>
+                <option value="lte">&lt;=</option>
+              </select>
+              <input type="number" id="valYuka" min="0" max="100" step="1" placeholder="0–100" />
+            </div>
+          </div>
+
+          <div class="filter-row" data-filter-col="off">
+            <div class="filter-row-head">
+              <label for="valOff">OFF Score</label>
+              <span id="badgeOff" class="filter-active-badge hidden"></span>
+            </div>
+            <div class="threshold-row">
+              <select id="opOff" aria-label="OFF operator">
+                <option value="any">Any</option>
+                <option value="gte">&gt;=</option>
+                <option value="lte">&lt;=</option>
+              </select>
+              <input type="number" id="valOff" min="0" max="100" step="1" placeholder="0–100" />
+            </div>
+          </div>
+
+          <div class="filter-row" data-filter-col="epi">
+            <div class="filter-row-head">
+              <label for="valEpi">Epi Score</label>
+              <span id="badgeEpi" class="filter-active-badge hidden"></span>
+            </div>
+            <div class="threshold-row">
+              <select id="opEpi" aria-label="Epi operator">
+                <option value="any">Any</option>
+                <option value="gte">&gt;=</option>
+                <option value="lte">&lt;=</option>
+              </select>
+              <input type="number" id="valEpi" min="0" max="100" step="1" placeholder="0–100" />
+            </div>
+          </div>
+
+          <div class="filter-row" data-filter-col="healthScore">
+            <div class="filter-row-head">
+              <label for="valHealth">Health Score</label>
+              <span id="badgeHealth" class="filter-active-badge hidden"></span>
+            </div>
+            <div class="threshold-row">
+              <select id="opHealth" aria-label="Health Score operator">
+                <option value="any">Any</option>
+                <option value="gte">&gt;=</option>
+                <option value="lte">&lt;=</option>
+              </select>
+              <input type="number" id="valHealth" min="0" max="100" step="0.1" placeholder="0–100" />
+            </div>
+          </div>
+
+          <div class="filter-row" data-filter-col="impact">
+            <div class="filter-row-head">
+              <label for="valImpact">Dietary Impact</label>
+              <span id="badgeImpact" class="filter-active-badge hidden"></span>
+            </div>
+            <div class="threshold-row">
+              <select id="opImpact" aria-label="Dietary Impact operator">
+                <option value="any">Any</option>
+                <option value="gte">&gt;=</option>
+                <option value="lte">&lt;=</option>
+              </select>
+              <input type="number" id="valImpact" step="0.1" placeholder="Any" />
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      <div class="catalog-main">
+        <div class="card">
+          <div class="catalog-options-header">
+            <span class="filter-label">Visible Columns</span>
+            <span id="filteredCount" class="subtitle"></span>
+          </div>
+          <div id="columnToggles" class="column-toggles">
+            <label class="col-toggle"><input type="checkbox" data-col="nutri" checked /> Nutri</label>
+            <label class="col-toggle"><input type="checkbox" data-col="yuka" checked /> Yuka</label>
+            <label class="col-toggle"><input type="checkbox" data-col="off" checked /> OFF</label>
+            <label class="col-toggle"><input type="checkbox" data-col="epi" checked /> Epi Score</label>
+            <label class="col-toggle"><input type="checkbox" data-col="healthScore" checked /> Health Score</label>
+            <label class="col-toggle"><input type="checkbox" data-col="weeklyGrams" checked /> Weekly Qty (g)</label>
+            <label class="col-toggle"><input type="checkbox" data-col="impact" checked /> Dietary Impact</label>
+          </div>
+          <div class="column-group-toggles">
+            <label class="col-toggle col-toggle-group">
+              <input type="checkbox" id="toggleNutrientsGroup" /> Nutrients
+            </label>
+            <label class="col-toggle col-toggle-group">
+              <input type="checkbox" id="toggleEnergyGroup" /> Energy
+            </label>
+          </div>
+        </div>
+
+        <div class="card">
+          <div id="topScrollBar" class="top-scroll-bar hidden" aria-hidden="true">
+            <div id="topScrollInner" class="top-scroll-inner"></div>
+          </div>
+          <div id="foodList" class="table-wrap"></div>
+        </div>
+      </div>
+
+      <!-- Right-Hand Product Detail Panel -->
+      <aside id="productDetailPanel" class="card detail-panel hidden" aria-label="Product Details">
+        <div class="detail-header">
+          <div>
+            <h2 id="detailProductName">Product Name</h2>
+            <p id="detailSubMeta" class="subtitle"></p>
+          </div>
+          <button type="button" id="closeDetailBtn" class="btn btn-ghost" title="Close details">✕</button>
+        </div>
+
+        <div class="detail-photo-box">
+          <div id="detailPhotoGallery" class="detail-photo-gallery hidden"></div>
+          <div id="detailPhotoPlaceholder" class="detail-photo-placeholder">
+            <span>No product photo yet</span>
+          </div>
+
+          <div class="detail-photo-controls">
+            <label class="detail-photo-label">
+              Photo URL or Google Drive Link
+              <input type="url" id="detailPhotoUrlInput" placeholder="https://... or Drive share link" />
+            </label>
+            <div class="row-actions">
+              <button type="button" id="savePhotoUrlBtn" class="btn btn-secondary">Save Photo</button>
+              <label class="btn btn-ghost file-upload-btn">
+                Upload Picture
+                <input type="file" id="detailPhotoFileInput" accept="image/*" hidden />
+              </label>
+              <button type="button" id="removePhotoBtn" class="btn btn-ghost" title="Remove current picture">Remove</button>
+              <button type="button" id="removeAllPhotosBtn" class="btn btn-ghost" title="Remove all pictures for this product">Remove All</button>
+            </div>
+            <p id="detailPhotoStatus" class="hint"></p>
+          </div>
         </div>
 
         <div id="detailInfoTableWrap" class="detail-info-wrap"></div>
@@ -308,155 +309,151 @@
     </div>
   </main>
 
-  <!-- ADD FOOD TAB -->
+  <!-- Add Food View -->
   <main id="tab-add" class="tab-content">
-    <section class="card scanner-box">
-      <h2>Barcode Lookup (Open Food Facts)</h2>
-      <p class="hint">Scan a product barcode to auto-fill product name, Nutri-Score, and available nutrients/guardrails.</p>
-      <div class="row-actions">
-        <button id="scanBarcodeBtn" class="btn btn-secondary">📷 Scan Barcode</button>
-        <button id="stopScanBtn" class="btn btn-ghost hidden">Stop Camera</button>
-      </div>
-      <div id="reader" class="hidden"></div>
-      <p id="offStatus" class="hint"></p>
-    </section>
+    <div class="card">
+      <h2>Add Product to Google Sheet</h2>
 
-    <section class="card">
-      <h2>Add Food Item</h2>
+      <div class="scanner-box">
+        <div class="row-actions">
+          <button type="button" id="scanBarcodeBtn" class="btn btn-secondary">📷 Scan Barcode (Open Food Facts)</button>
+          <button type="button" id="stopScanBtn" class="btn btn-ghost hidden">Stop Camera</button>
+        </div>
+        <div id="reader" class="hidden"></div>
+        <p id="offStatus" class="hint"></p>
+      </div>
+
       <form id="addFoodForm">
-        <div class="form-section">
-          <h3 class="form-section-title">Core Info</h3>
+        <fieldset class="form-group">
+          <legend class="form-group-title">Core Info &amp; Scores</legend>
+
           <label>
-            Product Name
-            <input type="text" id="fName" required placeholder="e.g., Organic Rolled Oats" />
+            Product Name *
+            <input type="text" id="fName" required placeholder="e.g., Greek Yogurt 2%" />
           </label>
 
           <div class="grid-2">
             <label>
-              Nutri-Score
+              Nutri-Score (A–E) *
               <select id="fNutri">
                 <option value="A">A (100)</option>
-                <option value="B">B (75)</option>
-                <option value="C" selected>C (50)</option>
+                <option value="B" selected>B (75)</option>
+                <option value="C">C (50)</option>
                 <option value="D">D (25)</option>
                 <option value="E">E (0)</option>
               </select>
             </label>
-
             <label>
-              Yuka Score (0–100)
-              <input type="number" id="fYuka" min="0" max="100" step="1" required placeholder="e.g., 85" />
+              Yuka Score (0–100) *
+              <input type="number" id="fYuka" min="0" max="100" step="1" required placeholder="e.g., 78" />
             </label>
           </div>
 
           <div class="grid-2">
             <label>
-              Open Food Facts Score (0–100)
-              <input type="number" id="fOff" min="0" max="100" step="1" required placeholder="e.g., 80" />
+              OFF Score (0–100) *
+              <input type="number" id="fOff" min="0" max="100" step="1" required placeholder="e.g., 75" />
             </label>
-
             <label>
-              Epi Score (0–100)
-              <input type="number" id="fEpi" min="0" max="100" step="1" required placeholder="e.g., 75" />
+              Epi Score (0–100) *
+              <input type="number" id="fEpi" min="0" max="100" step="1" value="50" required />
             </label>
           </div>
 
           <div class="grid-2">
             <label>
-              Portion Grams (g)
+              Portion Size (grams)
               <input type="number" id="fGrams" min="0" step="1" value="100" />
             </label>
-
             <label>
-              Frequency / Week
+              Weekly Frequency (times/wk)
               <input type="number" id="fFreq" min="0" step="0.5" value="1" />
             </label>
           </div>
-        </div>
+        </fieldset>
 
-        <div class="form-section form-section-nutrients">
-          <h3 class="form-section-title">Nutrients <span class="form-section-sub">(per 100g)</span></h3>
+        <fieldset class="form-group form-group-nutrients">
+          <legend class="form-group-title">Nutrients (per 100g — Adequacy)</legend>
           <div class="grid-3">
             <label>
               Fiber (g)
-              <input type="number" id="nFiber" step="any" placeholder="0" />
+              <input type="number" id="nFiber" step="any" min="0" placeholder="0" />
             </label>
             <label>
               Protein (g)
-              <input type="number" id="nProtein" step="any" placeholder="0" />
+              <input type="number" id="nProtein" step="any" min="0" placeholder="0" />
             </label>
             <label>
               Potassium (mg)
-              <input type="number" id="nPotassium" step="any" placeholder="0" />
+              <input type="number" id="nPotassium" step="any" min="0" placeholder="0" />
             </label>
             <label>
               Magnesium (mg)
-              <input type="number" id="nMagnesium" step="any" placeholder="0" />
+              <input type="number" id="nMagnesium" step="any" min="0" placeholder="0" />
             </label>
             <label>
               Calcium (mg)
-              <input type="number" id="nCalcium" step="any" placeholder="0" />
+              <input type="number" id="nCalcium" step="any" min="0" placeholder="0" />
             </label>
             <label>
               Iron (mg)
-              <input type="number" id="nIron" step="any" placeholder="0" />
+              <input type="number" id="nIron" step="any" min="0" placeholder="0" />
             </label>
             <label>
               Vitamin C (mg)
-              <input type="number" id="nVitC" step="any" placeholder="0" />
+              <input type="number" id="nVitC" step="any" min="0" placeholder="0" />
             </label>
             <label>
               Vitamin A (µg)
-              <input type="number" id="nVitA" step="any" placeholder="0" />
+              <input type="number" id="nVitA" step="any" min="0" placeholder="0" />
             </label>
             <label>
               Vitamin B12 (µg)
-              <input type="number" id="nVitB12" step="any" placeholder="0" />
+              <input type="number" id="nVitB12" step="any" min="0" placeholder="0" />
             </label>
           </div>
-        </div>
+        </fieldset>
 
-        <div class="form-section form-section-guardrails">
-          <h3 class="form-section-title">Guardrails <span class="form-section-sub">(per 100g)</span></h3>
+        <fieldset class="form-group form-group-guardrails">
+          <legend class="form-group-title">Guardrails (per 100g — Limits)</legend>
           <div class="grid-3">
             <label>
               Calories (kcal)
-              <input type="number" id="gCalories" step="any" placeholder="0" />
+              <input type="number" id="gCalories" step="any" min="0" placeholder="0" />
             </label>
             <label>
               Total Fat (g)
-              <input type="number" id="gTotalFat" step="any" placeholder="0" />
+              <input type="number" id="gTotalFat" step="any" min="0" placeholder="0" />
             </label>
             <label>
               Sat. Fat (g)
-              <input type="number" id="gSatFat" step="any" placeholder="0" />
+              <input type="number" id="gSatFat" step="any" min="0" placeholder="0" />
             </label>
             <label>
               Carbs (g)
-              <input type="number" id="gCarbs" step="any" placeholder="0" />
+              <input type="number" id="gCarbs" step="any" min="0" placeholder="0" />
             </label>
             <label>
               Sugars (g)
-              <input type="number" id="gSugars" step="any" placeholder="0" />
+              <input type="number" id="gSugars" step="any" min="0" placeholder="0" />
             </label>
             <label>
-              Salt (g) <span id="saltToSodiumHint" class="field-inline-hint">= 0 mg sodium</span>
-              <input type="number" id="gSalt" step="any" placeholder="0" />
+              Salt (g)
+              <input type="number" id="gSalt" step="any" min="0" placeholder="0" />
+              <span id="saltToSodiumHint" class="hint">= 0 mg sodium</span>
             </label>
           </div>
-        </div>
+        </fieldset>
 
         <div class="preview-box">
-          <span>Calculated Health Score:</span>
-          <strong id="previewScore">50.0</strong>
+          Calculated Health Score: <strong id="previewScore">—</strong>
         </div>
 
         <button type="submit" class="btn btn-primary full-width">Save to Google Sheet</button>
       </form>
-    </section>
+    </div>
   </main>
 
-  <!-- ENLARGED PHOTO POP-UP LIGHTBOX -->
   <div id="photoLightboxModal" class="photo-lightbox-backdrop hidden" role="dialog" aria-modal="true" aria-label="Enlarged product photo">
     <div class="photo-lightbox-dialog">
       <button type="button" id="closeLightboxBtn" class="photo-lightbox-close" title="Close (Esc)" aria-label="Close">×</button>
@@ -473,5 +470,10 @@
   </div>
 
   <script src="app.js"></script>
+  <script>
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("sw.js").catch(() => {});
+    }
+  </script>
 </body>
 </html>
