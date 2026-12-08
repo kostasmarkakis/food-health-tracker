@@ -564,6 +564,10 @@ function parseLookupSheet(values) {
 }
 
 // --- Monthly Meal Creator Helpers & Google Sheets Persistence ---
+let activeMealWeekFilter = 0; // 0 = all 4 weeks, 1..4 = specific week
+let editingMealEntryId = null;
+let movingMealEntryId = null;
+
 function normalizePeriod(raw) {
   const k = normKey(raw);
   if (k === "breakfast") return "Breakfast";
@@ -591,14 +595,13 @@ function formatMealQuantityText(foodName, units) {
   const unitStr = formatMetricVal(u);
 
   if (baseLabel) {
-    // If qtyLabel starts with a leading number (e.g. "1p" or "150g"), scale it cleanly when whole/decimal
     const leadingMatch = baseLabel.match(/^(\d+(?:[.,]\d+)?)\s*(.*)$/);
     if (leadingMatch) {
       const baseNum = parseFloat(leadingMatch[1].replace(",", "."));
       const suffix = leadingMatch[2] || "";
       if (Number.isFinite(baseNum) && baseNum > 0) {
         const scaled = formatMetricVal(baseNum * u);
-        return `${scaled}${suffix ? `${suffix.startsWith(" ") ? "" : ""}${suffix}` : ""}`;
+        return `${scaled}${suffix}`;
       }
     }
     return `${unitStr} × ${baseLabel}`;
@@ -622,14 +625,15 @@ function parseMealPlanRows(values) {
     const qtyLabel = String(row?.[5] ?? "").trim();
 
     if (!MEAL_WEEKS.includes(week) || !day || !period || !foodName) return;
+    const safeUnits = units > 0 ? units : 1;
     parsed.push({
       id: `mp-${week}-${day}-${period}-${idx}`,
       week,
       day,
       period,
       foodName,
-      units: units > 0 ? units : 1,
-      qtyLabel: qtyLabel || formatMealQuantityText(foodName, units > 0 ? units : 1)
+      units: safeUnits,
+      qtyLabel: qtyLabel || formatMealQuantityText(foodName, safeUnits)
     });
   });
   return parsed;
@@ -665,7 +669,7 @@ async function ensureMealPlanSheetExists(sheetId) {
 
 async function persistMealPlanToSheet() {
   if (!accessToken) {
-    setText("mealPlanStatus", "Saved in session (sign in with Google to sync MealPlan tab).");
+    setText("mealPlanStatus", "Updated locally (sign in with Google to sync MealPlan sheet).");
     return;
   }
   const { sheetId } = getSettings();
@@ -714,7 +718,7 @@ async function fetchMealPlanData() {
   const url = `https://sheets.googleapis.com/v4/spreadsheets/${sheetId}/values/${encodeURIComponent(MEAL_SHEET_NAME)}!A1:F1000`;
   const res = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` } }).catch(() => null);
   if (!res || !res.ok) {
-    setText("mealPlanStatus", `Ready to create "${MEAL_SHEET_NAME}" tab on first meal saved.`);
+    setText("mealPlanStatus", `Ready to create "${MEAL_SHEET_NAME}" tab as you add meals.`);
     renderMealPlan();
     return;
   }
@@ -724,9 +728,23 @@ async function fetchMealPlanData() {
   renderMealPlan();
 }
 
+function syncMealWeekFilterButtons() {
+  document.querySelectorAll(".meal-week-filter-btn").forEach((btn) => {
+    const f = Number(btn.dataset.weekFilter) || 0;
+    const active = f === activeMealWeekFilter;
+    btn.classList.toggle("btn-secondary", active);
+    btn.classList.toggle("btn-ghost", !active);
+  });
+}
+
 function renderMealPlan() {
   const boardEl = document.getElementById("mealPlanBoard");
   if (!boardEl) return;
+
+  syncMealWeekFilterButtons();
+  boardEl.classList.toggle("single-week-view", activeMealWeekFilter > 0);
+
+  const visibleWeeks = activeMealWeekFilter > 0 ? [activeMealWeekFilter] : MEAL_WEEKS;
 
   const foodOptionsHtml = foods.length > 0
     ? foods.map((f) => {
@@ -738,22 +756,53 @@ function renderMealPlan() {
   const defaultFood = foods[0]?.name || "";
   const defaultPreview = defaultFood ? formatMealQuantityText(defaultFood, 1) : "—";
 
-  boardEl.innerHTML = MEAL_WEEKS.map((weekNum) => {
+  boardEl.innerHTML = visibleWeeks.map((weekNum) => {
     const weekEntries = mealEntries.filter((e) => e.week === weekNum);
     const daysHtml = MEAL_DAYS.map((dayName) => {
+      const dayItems = mealEntries.filter((e) => e.week === weekNum && e.day === dayName);
       const periodsHtml = MEAL_PERIODS.map((periodName) => {
-        const slotItems = mealEntries.filter(
-          (e) => e.week === weekNum && e.day === dayName && e.period === periodName
-        );
-        const chipsHtml = slotItems.map((item) => `
-          <div class="meal-entry-chip">
-            <div class="meal-entry-main">
-              <span class="meal-entry-name" title="${escapeHtml(item.foodName)}">${escapeHtml(item.foodName)}</span>
-              <span class="meal-entry-qty">${escapeHtml(item.qtyLabel || formatMealQuantityText(item.foodName, item.units))}</span>
+        const slotItems = dayItems.filter((e) => e.period === periodName);
+        const chipsHtml = slotItems.map((item) => {
+          const displayQty = item.qtyLabel || formatMealQuantityText(item.foodName, item.units);
+          const isEditingQty = editingMealEntryId === item.id;
+          const isMoving = movingMealEntryId === item.id;
+
+          const qtyControlHtml = isEditingQty
+            ? `<input type="number" class="meal-qty-inline-input" data-edit-qty-id="${escapeHtml(item.id)}" min="0.25" step="0.25" value="${escapeHtml(String(item.units))}" aria-label="Edit units" />`
+            : `<button type="button" class="meal-qty-edit-btn" data-start-edit-qty="${escapeHtml(item.id)}" title="Click to edit quantity">${escapeHtml(displayQty)}</button>`;
+
+          const movePickerHtml = isMoving
+            ? `
+              <div class="meal-move-bar" data-move-bar-id="${escapeHtml(item.id)}">
+                <select class="meal-move-week">
+                  ${MEAL_WEEKS.map((w) => `<option value="${w}" ${w === item.week ? "selected" : ""}>W${w}</option>`).join("")}
+                </select>
+                <select class="meal-move-day">
+                  ${MEAL_DAYS.map((d) => `<option value="${escapeHtml(d)}" ${d === item.day ? "selected" : ""}>${escapeHtml(d.slice(0, 3))}</option>`).join("")}
+                </select>
+                <select class="meal-move-period">
+                  ${MEAL_PERIODS.map((p) => `<option value="${escapeHtml(p)}" ${p === item.period ? "selected" : ""}>${escapeHtml(p)}</option>`).join("")}
+                </select>
+                <button type="button" class="btn btn-sm btn-secondary meal-confirm-move" data-move-mode="move" data-entry-id="${escapeHtml(item.id)}">Move</button>
+                <button type="button" class="btn btn-sm btn-ghost meal-confirm-move" data-move-mode="copy" data-entry-id="${escapeHtml(item.id)}">Copy</button>
+              </div>
+            `
+            : "";
+
+          return `
+            <div class="meal-entry-chip">
+              <div class="meal-entry-main">
+                <span class="meal-entry-name" title="${escapeHtml(item.foodName)}">${escapeHtml(item.foodName)}</span>
+                ${qtyControlHtml}
+                ${movePickerHtml}
+              </div>
+              <div class="meal-entry-actions">
+                <button type="button" class="meal-action-btn" data-toggle-move="${escapeHtml(item.id)}" title="Move or copy meal">⇄</button>
+                <button type="button" class="meal-remove-btn" data-remove-meal="${escapeHtml(item.id)}" title="Remove item">✕</button>
+              </div>
             </div>
-            <button type="button" class="meal-remove-btn" data-remove-meal="${escapeHtml(item.id)}" title="Remove item">✕</button>
-          </div>
-        `).join("");
+          `;
+        }).join("");
 
         return `
           <div class="meal-period-box">
@@ -773,11 +822,27 @@ function renderMealPlan() {
         `;
       }).join("");
 
+      const copyTargets = [];
+      for (const w of MEAL_WEEKS) {
+        for (const d of MEAL_DAYS) {
+          if (w === weekNum && d === dayName) continue;
+          copyTargets.push({ w, d, label: `W${w} ${d.slice(0, 3)}` });
+        }
+      }
+
       return `
         <section class="meal-day-card">
-          <h4 class="meal-day-title">
-            <span>${escapeHtml(dayName)}</span>
-          </h4>
+          <div class="meal-day-header">
+            <h4 class="meal-day-title">${escapeHtml(dayName)}</h4>
+            ${dayItems.length > 0 ? `
+              <div class="meal-day-actions" data-copy-from-week="${weekNum}" data-copy-from-day="${escapeHtml(dayName)}">
+                <select class="meal-mini-select meal-copy-target" aria-label="Copy ${escapeHtml(dayName)} to">
+                  ${copyTargets.map((t) => `<option value="${t.w}|${escapeHtml(t.d)}">→ ${escapeHtml(t.label)}</option>`).join("")}
+                </select>
+                <button type="button" class="btn btn-sm btn-ghost meal-copy-day-btn" title="Copy this day's meals">Copy</button>
+              </div>
+            ` : ""}
+          </div>
           ${periodsHtml}
         </section>
       `;
@@ -810,7 +875,7 @@ function renderMealPlan() {
     syncPreview();
   });
 
-  // Add meal entry handlers
+  // Add meal entry
   boardEl.querySelectorAll(".meal-add-btn").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const row = btn.closest(".meal-add-row");
@@ -841,16 +906,143 @@ function renderMealPlan() {
     });
   });
 
-  // Remove meal entry handlers
+  // Start inline quantity edit
+  boardEl.querySelectorAll("[data-start-edit-qty]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      editingMealEntryId = btn.dataset.startEditQty || null;
+      movingMealEntryId = null;
+      renderMealPlan();
+      const input = boardEl.querySelector(`[data-edit-qty-id="${editingMealEntryId}"]`);
+      if (input) {
+        input.focus();
+        input.select();
+      }
+    });
+  });
+
+  // Commit or cancel inline quantity edit
+  boardEl.querySelectorAll("[data-edit-qty-id]").forEach((inp) => {
+    const commitQty = async () => {
+      const entry = mealEntries.find((e) => e.id === inp.dataset.editQtyId);
+      editingMealEntryId = null;
+      if (entry) {
+        const nextUnits = Math.max(0.25, parseFloat(inp.value) || entry.units || 1);
+        entry.units = nextUnits;
+        entry.qtyLabel = formatMealQuantityText(entry.foodName, nextUnits);
+      }
+      renderMealPlan();
+      await persistMealPlanToSheet();
+    };
+
+    inp.addEventListener("keydown", async (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        await commitQty();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        editingMealEntryId = null;
+        renderMealPlan();
+      }
+    });
+    inp.addEventListener("blur", commitQty);
+  });
+
+  // Toggle move/copy picker
+  boardEl.querySelectorAll("[data-toggle-move]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.toggleMove || null;
+      movingMealEntryId = movingMealEntryId === id ? null : id;
+      editingMealEntryId = null;
+      renderMealPlan();
+    });
+  });
+
+  // Execute move or copy
+  boardEl.querySelectorAll(".meal-confirm-move").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = btn.dataset.entryId;
+      const mode = btn.dataset.moveMode;
+      const bar = btn.closest(".meal-move-bar");
+      const entry = mealEntries.find((e) => e.id === id);
+      if (!entry || !bar) return;
+
+      const targetWeek = Number(bar.querySelector(".meal-move-week")?.value) || entry.week;
+      const targetDay = bar.querySelector(".meal-move-day")?.value || entry.day;
+      const targetPeriod = bar.querySelector(".meal-move-period")?.value || entry.period;
+
+      if (mode === "move") {
+        entry.week = targetWeek;
+        entry.day = targetDay;
+        entry.period = targetPeriod;
+      } else {
+        mealEntries.push({
+          id: `mp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          week: targetWeek,
+          day: targetDay,
+          period: targetPeriod,
+          foodName: entry.foodName,
+          units: entry.units,
+          qtyLabel: entry.qtyLabel || formatMealQuantityText(entry.foodName, entry.units)
+        });
+      }
+
+      movingMealEntryId = null;
+      renderMealPlan();
+      await persistMealPlanToSheet();
+    });
+  });
+
+  // Copy entire day's meals
+  boardEl.querySelectorAll(".meal-copy-day-btn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const box = btn.closest(".meal-day-actions");
+      if (!box) return;
+      const fromWeek = Number(box.dataset.copyFromWeek);
+      const fromDay = box.dataset.copyFromDay;
+      const targetVal = box.querySelector(".meal-copy-target")?.value || "";
+      const [toWeekStr, toDay] = targetVal.split("|");
+      const toWeek = Number(toWeekStr);
+      if (!toWeek || !toDay) return;
+
+      const sourceItems = mealEntries.filter((e) => e.week === fromWeek && e.day === fromDay);
+      if (!sourceItems.length) return;
+
+      sourceItems.forEach((src, i) => {
+        mealEntries.push({
+          id: `mp-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+          week: toWeek,
+          day: toDay,
+          period: src.period,
+          foodName: src.foodName,
+          units: src.units,
+          qtyLabel: src.qtyLabel || formatMealQuantityText(src.foodName, src.units)
+        });
+      });
+
+      renderMealPlan();
+      await persistMealPlanToSheet();
+    });
+  });
+
+  // Remove meal entry
   boardEl.querySelectorAll("[data-remove-meal]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const id = btn.dataset.removeMeal;
       mealEntries = mealEntries.filter((e) => e.id !== id);
+      if (editingMealEntryId === id) editingMealEntryId = null;
+      if (movingMealEntryId === id) movingMealEntryId = null;
       renderMealPlan();
       await persistMealPlanToSheet();
     });
   });
 }
+
+document.querySelectorAll(".meal-week-filter-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    activeMealWeekFilter = Number(btn.dataset.weekFilter) || 0;
+    renderMealPlan();
+  });
+});
 
 document.getElementById("reloadMealPlanBtn")?.addEventListener("click", () => {
   if (accessToken) {
@@ -864,13 +1056,19 @@ document.getElementById("clearMonthPlanBtn")?.addEventListener("click", async ()
   if (!mealEntries.length) return;
   if (!confirm("Clear all meals across all 4 weeks?")) return;
   mealEntries = [];
+  editingMealEntryId = null;
+  movingMealEntryId = null;
   renderMealPlan();
   await persistMealPlanToSheet();
 });
 
 document.querySelectorAll("[data-jump-week]").forEach((btn) => {
   btn.addEventListener("click", () => {
-    const w = btn.dataset.jumpWeek;
+    const w = Number(btn.dataset.jumpWeek) || 1;
+    if (activeMealWeekFilter > 0 && activeMealWeekFilter !== w) {
+      activeMealWeekFilter = w;
+      renderMealPlan();
+    }
     document.getElementById(`meal-week-${w}`)?.scrollIntoView({ behavior: "smooth", inline: "start", block: "nearest" });
   });
 });
