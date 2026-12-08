@@ -467,7 +467,7 @@
       <div class="card-header">
         <div>
           <h2>Monthly Meal Creator (4 Weeks)</h2>
-          <p id="mealPlanStatus" class="subtitle">Persisted in Google Sheets tab: <strong>MealPlan</strong></p>
+          <p id="mealPlanStatus" class="subtitle">Persisted in Google Sheets tabs: <strong>MealPlan</strong> &amp; <strong>MealRecipes</strong></p>
         </div>
         <div class="row-actions">
           <button type="button" id="reloadMealPlanBtn" class="btn btn-ghost">↻ Reload Plan</button>
@@ -493,7 +493,98 @@
         </div>
       </div>
 
-      <div id="mealPlanBoard" class="meal-weeks-row"></div>
+      <div class="mealplan-layout">
+        <!-- Left-Hand Separate Saved Meals / Recipes Panel -->
+        <aside id="savedRecipesPanel" class="recipes-sidebar" aria-label="Saved Meals and Recipes">
+          <div class="recipes-panel-header">
+            <div>
+              <h3>Saved Meals / Recipes</h3>
+              <p class="hint" style="margin:2px 0 0;">Meals stay separate from Foods and log each ingredient's quantity to KPIs.</p>
+            </div>
+            <span id="savedRecipesCount" class="badge">0</span>
+          </div>
+
+          <form id="recipeBuilderForm" class="recipe-builder-form">
+            <input type="hidden" id="recipeEditId" value="" />
+            <label>
+              Meal / Recipe Name *
+              <input type="text" id="recipeNameInput" required placeholder="e.g., Mediterranean Bean Bowl" />
+            </label>
+            <label>
+              Notes (optional)
+              <input type="text" id="recipeNotesInput" placeholder="e.g., 1 batch = 2 servings" />
+            </label>
+
+            <div class="recipe-ingredients-box">
+              <div class="recipe-ingredients-head">
+                <span class="filter-label">Ingredients &amp; Base Units</span>
+                <button type="button" id="addRecipeIngredientBtn" class="btn btn-sm btn-ghost">+ Ingredient</button>
+              </div>
+              <div id="recipeIngredientsList" class="recipe-ingredients-list"></div>
+            </div>
+
+            <div class="row-actions">
+              <button type="submit" id="saveRecipeBtn" class="btn btn-sm btn-secondary">Save Meal</button>
+              <button type="button" id="cancelEditRecipeBtn" class="btn btn-sm btn-ghost hidden">Cancel</button>
+            </div>
+          </form>
+
+          <div class="recipe-log-box">
+            <span class="filter-label">Log Meal to Slot (Logs All Ingredients)</span>
+            <label>
+              Select Saved Meal
+              <select id="logMealSelect" aria-label="Select saved meal"></select>
+            </label>
+            <div class="recipe-slot-grid">
+              <label>
+                Week
+                <select id="logMealWeek">
+                  <option value="1">Week 1</option>
+                  <option value="2">Week 2</option>
+                  <option value="3">Week 3</option>
+                  <option value="4">Week 4</option>
+                </select>
+              </label>
+              <label>
+                Day
+                <select id="logMealDay">
+                  <option value="Monday">Monday</option>
+                  <option value="Tuesday">Tuesday</option>
+                  <option value="Wednesday">Wednesday</option>
+                  <option value="Thursday">Thursday</option>
+                  <option value="Friday">Friday</option>
+                  <option value="Saturday">Saturday</option>
+                  <option value="Sunday">Sunday</option>
+                </select>
+              </label>
+              <label>
+                Period
+                <select id="logMealPeriod">
+                  <option value="Breakfast">Breakfast</option>
+                  <option value="Lunch" selected>Lunch</option>
+                  <option value="Snack">Snack</option>
+                  <option value="Dinner">Dinner</option>
+                </select>
+              </label>
+              <label>
+                Multiplier
+                <input type="number" id="logMealMultiplier" min="0.05" step="0.05" value="1" />
+              </label>
+            </div>
+            <button type="button" id="logMealToSlotBtn" class="btn btn-sm btn-primary full-width">Log Meal to Slot</button>
+          </div>
+
+          <div class="saved-recipes-list-wrap">
+            <span class="filter-label">Your Saved Meals</span>
+            <div id="savedRecipesList" class="saved-recipes-list"></div>
+          </div>
+        </aside>
+
+        <!-- Right-Hand 4-Week Meal Planner Board -->
+        <div class="mealplan-board-wrap">
+          <div id="mealPlanBoard" class="meal-weeks-row"></div>
+        </div>
+      </div>
     </div>
   </main>
 
