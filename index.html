@@ -49,6 +49,7 @@
     <button class="tab active" data-tab="dashboard">Dashboard</button>
     <button class="tab" data-tab="catalog">Foods (<span id="foodCount">0</span>)</button>
     <button class="tab" data-tab="add">+ Add Food</button>
+    <button class="tab" data-tab="mealplan">Meal Plan</button>
   </nav>
 
   <!-- Dashboard View -->
@@ -457,6 +458,34 @@
 
         <button type="submit" class="btn btn-primary full-width">Save to Google Sheet</button>
       </form>
+    </div>
+  </main>
+
+  <!-- Monthly Meal Creator View -->
+  <main id="tab-mealplan" class="tab-content">
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h2>Monthly Meal Creator (4 Weeks)</h2>
+          <p id="mealPlanStatus" class="subtitle">Persisted in Google Sheets tab: <strong>MealPlan</strong></p>
+        </div>
+        <div class="row-actions">
+          <button type="button" id="reloadMealPlanBtn" class="btn btn-ghost">↻ Reload Plan</button>
+          <button type="button" id="clearMonthPlanBtn" class="btn btn-ghost">Clear 4 Weeks</button>
+        </div>
+      </div>
+
+      <div class="meal-week-jump">
+        <span class="filter-label">Jump to Week:</span>
+        <div class="row-actions">
+          <button type="button" class="btn btn-sm btn-ghost meal-week-jump-btn" data-jump-week="1">Week 1</button>
+          <button type="button" class="btn btn-sm btn-ghost meal-week-jump-btn" data-jump-week="2">Week 2</button>
+          <button type="button" class="btn btn-sm btn-ghost meal-week-jump-btn" data-jump-week="3">Week 3</button>
+          <button type="button" class="btn btn-sm btn-ghost meal-week-jump-btn" data-jump-week="4">Week 4</button>
+        </div>
+      </div>
+
+      <div id="mealPlanBoard" class="meal-weeks-row"></div>
     </div>
   </main>
 

@@ -2,6 +2,11 @@ const SCOPES = "https://www.googleapis.com/auth/spreadsheets";
 const NUTRI_MAP = { A: 100, B: 75, C: 50, D: 25, E: 0 };
 const NUTRI_RANK = { A: 5, B: 4, C: 3, D: 2, E: 1 };
 
+const MEAL_SHEET_NAME = "MealPlan";
+const MEAL_WEEKS = [1, 2, 3, 4];
+const MEAL_DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+const MEAL_PERIODS = ["Breakfast", "Lunch", "Snack", "Dinner"];
+
 const CORE_COLUMNS = [
   { key: "nutri", label: "Nutri" },
   { key: "yuka", label: "Yuka" },
@@ -136,6 +141,7 @@ const SERVING_GRAMS_PER_DAY_DIVISOR = 7 * 236.109032; // Aligns 9420.75 g/wk -> 
 let tokenClient = null;
 let accessToken = null;
 let foods = [];
+let mealEntries = []; // { id, week, day, period, foodName, units, qtyLabel }
 let lookupByName = {};
 let lookupHeaders = [];
 let lookupRowIndexByKey = {};
@@ -557,6 +563,318 @@ function parseLookupSheet(values) {
   return { map, rowIndexMap, headers };
 }
 
+// --- Monthly Meal Creator Helpers & Google Sheets Persistence ---
+function normalizePeriod(raw) {
+  const k = normKey(raw);
+  if (k === "breakfast") return "Breakfast";
+  if (k === "lunch" || k === "launch") return "Lunch";
+  if (k === "snack" || k === "snacks") return "Snack";
+  if (k === "dinner") return "Dinner";
+  return null;
+}
+
+function normalizeDay(raw) {
+  const k = normKey(raw);
+  const found = MEAL_DAYS.find((d) => d.toLowerCase() === k || d.toLowerCase().startsWith(k));
+  return found || null;
+}
+
+function findFoodByName(name) {
+  const k = normKey(name);
+  return foods.find((f) => normKey(f.name) === k) || null;
+}
+
+function formatMealQuantityText(foodName, units) {
+  const u = Math.max(0.25, Number(units) || 1);
+  const food = findFoodByName(foodName);
+  const baseLabel = (food?.qtyLabel || "").trim();
+  const unitStr = formatMetricVal(u);
+
+  if (baseLabel) {
+    // If qtyLabel starts with a leading number (e.g. "1p" or "150g"), scale it cleanly when whole/decimal
+    const leadingMatch = baseLabel.match(/^(\d+(?:[.,]\d+)?)\s*(.*)$/);
+    if (leadingMatch) {
+      const baseNum = parseFloat(leadingMatch[1].replace(",", "."));
+      const suffix = leadingMatch[2] || "";
+      if (Number.isFinite(baseNum) && baseNum > 0) {
+        const scaled = formatMetricVal(baseNum * u);
+        return `${scaled}${suffix ? `${suffix.startsWith(" ") ? "" : ""}${suffix}` : ""}`;
+      }
+    }
+    return `${unitStr} × ${baseLabel}`;
+  }
+
+  if (food?.grams) {
+    return `${formatMetricVal((Number(food.grams) || 0) * u)}g`;
+  }
+  return `${unitStr} ×`;
+}
+
+function parseMealPlanRows(values) {
+  if (!Array.isArray(values) || values.length < 2) return [];
+  const parsed = [];
+  values.slice(1).forEach((row, idx) => {
+    const week = parseInt(String(row?.[0] ?? "").trim(), 10);
+    const day = normalizeDay(row?.[1]);
+    const period = normalizePeriod(row?.[2]);
+    const foodName = String(row?.[3] ?? "").trim();
+    const units = parseNum(row?.[4]) ?? 1;
+    const qtyLabel = String(row?.[5] ?? "").trim();
+
+    if (!MEAL_WEEKS.includes(week) || !day || !period || !foodName) return;
+    parsed.push({
+      id: `mp-${week}-${day}-${period}-${idx}`,
+      week,
+      day,
+      period,
+      foodName,
+      units: units > 0 ? units : 1,
+      qtyLabel: qtyLabel || formatMealQuantityText(foodName, units > 0 ? units : 1)
+    });
+  });
+  return parsed;
+}
+
+async function ensureMealPlanSheetExists(sheetId) {
+  if (!accessToken || !sheetId) return false;
+  const metaRes = await fetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${sheetId}?fields=sheets.properties.title`,
+    { headers: { Authorization: `Bearer ${accessToken}` } }
+  );
+  if (!metaRes.ok) return false;
+  const meta = await metaRes.json();
+  const exists = Array.isArray(meta.sheets) &&
+    meta.sheets.some((s) => s.properties?.title === MEAL_SHEET_NAME);
+  if (exists) return true;
+
+  const addRes = await fetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${sheetId}:batchUpdate`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        requests: [{ addSheet: { properties: { title: MEAL_SHEET_NAME } } }]
+      })
+    }
+  );
+  return addRes.ok;
+}
+
+async function persistMealPlanToSheet() {
+  if (!accessToken) {
+    setText("mealPlanStatus", "Saved in session (sign in with Google to sync MealPlan tab).");
+    return;
+  }
+  const { sheetId } = getSettings();
+  await ensureMealPlanSheetExists(sheetId);
+
+  const headerRow = ["Week", "Day", "Period", "Food Name", "Units", "Quantity Label"];
+  const dataRows = mealEntries.map((e) => [
+    e.week,
+    e.day,
+    e.period,
+    e.foodName,
+    e.units,
+    e.qtyLabel || formatMealQuantityText(e.foodName, e.units)
+  ]);
+  const allValues = [headerRow, ...dataRows];
+
+  await fetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${sheetId}/values/${encodeURIComponent(MEAL_SHEET_NAME)}!A1:F1000:clear`,
+    {
+      method: "POST",
+      headers: { Authorization: `Bearer ${accessToken}` }
+    }
+  ).catch(() => {});
+
+  const writeUrl = `https://sheets.googleapis.com/v4/spreadsheets/${sheetId}/values/${encodeURIComponent(MEAL_SHEET_NAME)}!A1:F${allValues.length}?valueInputOption=USER_ENTERED`;
+  const res = await fetch(writeUrl, {
+    method: "PUT",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({ values: allValues })
+  });
+
+  if (res.ok) {
+    setText("mealPlanStatus", `Synced ${mealEntries.length} meal entries to "${MEAL_SHEET_NAME}" • ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`);
+  } else {
+    const err = await res.json().catch(() => ({}));
+    setText("mealPlanStatus", "MealPlan sync error: " + (err.error?.message || "Unknown error"));
+  }
+}
+
+async function fetchMealPlanData() {
+  if (!accessToken) return;
+  const { sheetId } = getSettings();
+  const url = `https://sheets.googleapis.com/v4/spreadsheets/${sheetId}/values/${encodeURIComponent(MEAL_SHEET_NAME)}!A1:F1000`;
+  const res = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` } }).catch(() => null);
+  if (!res || !res.ok) {
+    setText("mealPlanStatus", `Ready to create "${MEAL_SHEET_NAME}" tab on first meal saved.`);
+    renderMealPlan();
+    return;
+  }
+  const data = await res.json();
+  mealEntries = parseMealPlanRows(data.values || []);
+  setText("mealPlanStatus", `Loaded ${mealEntries.length} meal entries from "${MEAL_SHEET_NAME}"`);
+  renderMealPlan();
+}
+
+function renderMealPlan() {
+  const boardEl = document.getElementById("mealPlanBoard");
+  if (!boardEl) return;
+
+  const foodOptionsHtml = foods.length > 0
+    ? foods.map((f) => {
+        const qBadge = f.qtyLabel ? ` (${f.qtyLabel})` : "";
+        return `<option value="${escapeHtml(f.name)}">${escapeHtml(f.name + qBadge)}</option>`;
+      }).join("")
+    : `<option value="">No foods loaded yet</option>`;
+
+  const defaultFood = foods[0]?.name || "";
+  const defaultPreview = defaultFood ? formatMealQuantityText(defaultFood, 1) : "—";
+
+  boardEl.innerHTML = MEAL_WEEKS.map((weekNum) => {
+    const weekEntries = mealEntries.filter((e) => e.week === weekNum);
+    const daysHtml = MEAL_DAYS.map((dayName) => {
+      const periodsHtml = MEAL_PERIODS.map((periodName) => {
+        const slotItems = mealEntries.filter(
+          (e) => e.week === weekNum && e.day === dayName && e.period === periodName
+        );
+        const chipsHtml = slotItems.map((item) => `
+          <div class="meal-entry-chip">
+            <div class="meal-entry-main">
+              <span class="meal-entry-name" title="${escapeHtml(item.foodName)}">${escapeHtml(item.foodName)}</span>
+              <span class="meal-entry-qty">${escapeHtml(item.qtyLabel || formatMealQuantityText(item.foodName, item.units))}</span>
+            </div>
+            <button type="button" class="meal-remove-btn" data-remove-meal="${escapeHtml(item.id)}" title="Remove item">✕</button>
+          </div>
+        `).join("");
+
+        return `
+          <div class="meal-period-box">
+            <div class="meal-period-head">
+              <span class="meal-period-label">${escapeHtml(periodName)}</span>
+              <span class="meal-qty-preview" data-qty-preview>${escapeHtml(defaultPreview)}</span>
+            </div>
+            ${chipsHtml ? `<div class="meal-entries-list">${chipsHtml}</div>` : ""}
+            <div class="meal-add-row" data-week="${weekNum}" data-day="${escapeHtml(dayName)}" data-period="${escapeHtml(periodName)}">
+              <select class="meal-food-select" aria-label="${escapeHtml(dayName)} ${escapeHtml(periodName)} food">
+                ${foodOptionsHtml}
+              </select>
+              <input type="number" class="meal-units-input" min="0.25" step="0.25" value="1" aria-label="Quantity units" title="Multiplier based on food Quantity label" />
+              <button type="button" class="btn btn-sm btn-primary meal-add-btn">+</button>
+            </div>
+          </div>
+        `;
+      }).join("");
+
+      return `
+        <section class="meal-day-card">
+          <h4 class="meal-day-title">
+            <span>${escapeHtml(dayName)}</span>
+          </h4>
+          ${periodsHtml}
+        </section>
+      `;
+    }).join("");
+
+    return `
+      <section id="meal-week-${weekNum}" class="meal-week-col">
+        <div class="meal-week-header">
+          <h3>Week ${weekNum}</h3>
+          <span class="badge">${weekEntries.length} items</span>
+        </div>
+        ${daysHtml}
+      </section>
+    `;
+  }).join("");
+
+  // Live preview of quantity label as food or units changes
+  boardEl.querySelectorAll(".meal-add-row").forEach((row) => {
+    const sel = row.querySelector(".meal-food-select");
+    const inp = row.querySelector(".meal-units-input");
+    const box = row.closest(".meal-period-box");
+    const prevEl = box?.querySelector("[data-qty-preview]");
+    const syncPreview = () => {
+      if (prevEl && sel) {
+        prevEl.textContent = sel.value ? formatMealQuantityText(sel.value, inp?.value || 1) : "—";
+      }
+    };
+    sel?.addEventListener("change", syncPreview);
+    inp?.addEventListener("input", syncPreview);
+    syncPreview();
+  });
+
+  // Add meal entry handlers
+  boardEl.querySelectorAll(".meal-add-btn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const row = btn.closest(".meal-add-row");
+      if (!row) return;
+      const sel = row.querySelector(".meal-food-select");
+      const inp = row.querySelector(".meal-units-input");
+      const foodName = (sel?.value || "").trim();
+      if (!foodName) return;
+
+      const units = Math.max(0.25, parseFloat(inp?.value) || 1);
+      const week = Number(row.dataset.week);
+      const day = row.dataset.day;
+      const period = row.dataset.period;
+      const qtyLabel = formatMealQuantityText(foodName, units);
+
+      mealEntries.push({
+        id: `mp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        week,
+        day,
+        period,
+        foodName,
+        units,
+        qtyLabel
+      });
+
+      renderMealPlan();
+      await persistMealPlanToSheet();
+    });
+  });
+
+  // Remove meal entry handlers
+  boardEl.querySelectorAll("[data-remove-meal]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = btn.dataset.removeMeal;
+      mealEntries = mealEntries.filter((e) => e.id !== id);
+      renderMealPlan();
+      await persistMealPlanToSheet();
+    });
+  });
+}
+
+document.getElementById("reloadMealPlanBtn")?.addEventListener("click", () => {
+  if (accessToken) {
+    fetchMealPlanData();
+  } else {
+    renderMealPlan();
+  }
+});
+
+document.getElementById("clearMonthPlanBtn")?.addEventListener("click", async () => {
+  if (!mealEntries.length) return;
+  if (!confirm("Clear all meals across all 4 weeks?")) return;
+  mealEntries = [];
+  renderMealPlan();
+  await persistMealPlanToSheet();
+});
+
+document.querySelectorAll("[data-jump-week]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const w = btn.dataset.jumpWeek;
+    document.getElementById(`meal-week-${w}`)?.scrollIntoView({ behavior: "smooth", inline: "start", block: "nearest" });
+  });
+});
+
 // --- Google Sheets Read / Write ---
 async function fetchSheetData() {
   if (!accessToken) return;
@@ -659,6 +977,7 @@ async function fetchSheetData() {
 
   setStatus(`Synced (${foods.length} items) • ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`);
   renderApp();
+  await fetchMealPlanData();
 }
 
 async function appendFoodRow(item) {
@@ -1823,6 +2142,7 @@ function renderApp() {
 
   renderCatalog();
   renderBreakdownPanels();
+  renderMealPlan();
   if (selectedFoodName) {
     renderDetailPanel();
   }
@@ -2123,6 +2443,8 @@ function switchTab(tabName) {
   document.querySelectorAll(".tab-content").forEach((c) => c.classList.toggle("active", c.id === `tab-${tabName}`));
   if (tabName === "catalog") {
     requestAnimationFrame(syncTopScrollBar);
+  } else if (tabName === "mealplan") {
+    renderMealPlan();
   }
 }
 
@@ -2138,5 +2460,6 @@ window.addEventListener("load", () => {
   setSortDirection(getSortDirection());
   updateSortSummary(currentSortField, getSortDirection());
   updatePreview();
+  renderMealPlan();
   setTimeout(initGoogleAuth, 600);
 });
