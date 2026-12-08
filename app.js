@@ -142,8 +142,8 @@ const SERVING_GRAMS_PER_DAY_DIVISOR = 28 * 236.109032; // 4-week monthly equival
 
 let tokenClient = null;
 let accessToken = null;
-let foods = []; // Individual food items only (saved meals/recipes are never pushed here)
-let mealEntries = []; // { id, week, day, period, foodName, units, qtyLabel }
+let foods = []; // Individual food items only (saved meals never added here)
+let mealEntries = []; // { id, week, day, period, foodName, units, qtyLabel, recipeId?, recipeName? }
 let savedRecipes = loadSavedRecipes(); // { id, name, notes, ingredients: [{ foodName, units }] }
 let draftRecipeIngredients = []; // { foodName, units }
 let lookupByName = {};
@@ -380,7 +380,6 @@ async function fetchRecipesFromSheet() {
   if (sheetRecipes.length > 0) {
     savedRecipes = sheetRecipes;
     saveRecipesToLocal();
-    renderSavedRecipesUI();
     renderMealPlan();
   }
 }
@@ -774,6 +773,14 @@ function findFoodByName(name) {
   return foods.find((f) => normKey(f.name) === k) || null;
 }
 
+function findRecipeByValue(val) {
+  const raw = String(val ?? "").trim();
+  if (!raw) return null;
+  const stripped = raw.startsWith("meal:") ? raw.slice(5) : raw;
+  const k = normKey(stripped);
+  return savedRecipes.find((r) => r.id === raw || r.id === stripped || normKey(r.name) === k) || null;
+}
+
 function formatMealQuantityText(foodName, units) {
   const u = Math.max(0.05, Number(units) || 1);
   const food = findFoodByName(foodName);
@@ -799,6 +806,16 @@ function formatMealQuantityText(foodName, units) {
   return `${unitStr} ×`;
 }
 
+function formatRecipeQuantitySummary(recipe, multiplier = 1) {
+  if (!recipe || !Array.isArray(recipe.ingredients)) return `${formatMetricVal(multiplier)}×`;
+  const mult = Math.max(0.05, Number(multiplier) || 1);
+  const parts = recipe.ingredients.map((ing) => {
+    const scaled = Math.max(0.05, (Number(ing.units) || 1) * mult);
+    return `${formatMealQuantityText(ing.foodName, scaled)} ${ing.foodName}`;
+  });
+  return `${formatMetricVal(mult)}× (${parts.join(", ")})`;
+}
+
 function parseMealPlanRows(values) {
   if (!Array.isArray(values) || values.length < 2) return [];
   const parsed = [];
@@ -809,6 +826,7 @@ function parseMealPlanRows(values) {
     const foodName = String(row?.[3] ?? "").trim();
     const units = parseNum(row?.[4]) ?? 1;
     const qtyLabel = String(row?.[5] ?? "").trim();
+    const recipeName = String(row?.[6] ?? "").trim();
 
     if (!MEAL_WEEKS.includes(week) || !day || !period || !foodName) return;
     const safeUnits = units > 0 ? units : 1;
@@ -819,7 +837,8 @@ function parseMealPlanRows(values) {
       period,
       foodName,
       units: safeUnits,
-      qtyLabel: qtyLabel || formatMealQuantityText(foodName, safeUnits)
+      qtyLabel: qtyLabel || formatMealQuantityText(foodName, safeUnits),
+      recipeName: recipeName || ""
     });
   });
   return parsed;
@@ -833,26 +852,27 @@ async function persistMealPlanToSheet() {
   const { sheetId } = getSettings();
   await ensureSheetTabExists(sheetId, MEAL_SHEET_NAME);
 
-  const headerRow = ["Week", "Day", "Period", "Food Name", "Units", "Quantity Label"];
+  const headerRow = ["Week", "Day", "Period", "Food Name", "Units", "Quantity Label", "Meal Name"];
   const dataRows = mealEntries.map((e) => [
     e.week,
     e.day,
     e.period,
     e.foodName,
     e.units,
-    e.qtyLabel || formatMealQuantityText(e.foodName, e.units)
+    e.qtyLabel || formatMealQuantityText(e.foodName, e.units),
+    e.recipeName || ""
   ]);
   const allValues = [headerRow, ...dataRows];
 
   await fetch(
-    `https://sheets.googleapis.com/v4/spreadsheets/${sheetId}/values/${encodeURIComponent(MEAL_SHEET_NAME)}!A1:F1000:clear`,
+    `https://sheets.googleapis.com/v4/spreadsheets/${sheetId}/values/${encodeURIComponent(MEAL_SHEET_NAME)}!A1:G1000:clear`,
     {
       method: "POST",
       headers: { Authorization: `Bearer ${accessToken}` }
     }
   ).catch(() => {});
 
-  const writeUrl = `https://sheets.googleapis.com/v4/spreadsheets/${sheetId}/values/${encodeURIComponent(MEAL_SHEET_NAME)}!A1:F${allValues.length}?valueInputOption=USER_ENTERED`;
+  const writeUrl = `https://sheets.googleapis.com/v4/spreadsheets/${sheetId}/values/${encodeURIComponent(MEAL_SHEET_NAME)}!A1:G${allValues.length}?valueInputOption=USER_ENTERED`;
   const res = await fetch(writeUrl, {
     method: "PUT",
     headers: {
@@ -873,7 +893,7 @@ async function persistMealPlanToSheet() {
 async function fetchMealPlanData() {
   if (!accessToken) return;
   const { sheetId } = getSettings();
-  const url = `https://sheets.googleapis.com/v4/spreadsheets/${sheetId}/values/${encodeURIComponent(MEAL_SHEET_NAME)}!A1:F1000`;
+  const url = `https://sheets.googleapis.com/v4/spreadsheets/${sheetId}/values/${encodeURIComponent(MEAL_SHEET_NAME)}!A1:G1000`;
   const res = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` } }).catch(() => null);
   if (!res || !res.ok) {
     setText("mealPlanStatus", `Ready to create "${MEAL_SHEET_NAME}" tab as you add meals.`);
@@ -887,18 +907,16 @@ async function fetchMealPlanData() {
   renderApp();
 }
 
-// Logs every ingredient of a saved recipe into mealEntries with its individual scaled units
-async function logSavedRecipeToSlot(recipeId, week, day, period, multiplier = 1) {
-  const recipe = savedRecipes.find((r) => r.id === recipeId);
+// Adds a saved meal into a period slot: displays the meal name in the slot while logging each ingredient's scaled units for monthly ratio & KPI calculations
+function addSavedRecipeToSlot(recipe, week, day, period, multiplier = 1) {
   if (!recipe || !Array.isArray(recipe.ingredients) || !recipe.ingredients.length) return;
-
   const mult = Math.max(0.05, Number(multiplier) || 1);
   const validWeek = MEAL_WEEKS.includes(Number(week)) ? Number(week) : 1;
   const validDay = normalizeDay(day) || "Monday";
   const validPeriod = normalizePeriod(period) || "Lunch";
+  const batchId = `meal-batch-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
-  for (let i = 0; i < recipe.ingredients.length; i++) {
-    const ing = recipe.ingredients[i];
+  recipe.ingredients.forEach((ing, i) => {
     const scaledUnits = Math.max(0.05, (Number(ing.units) || 1) * mult);
     mealEntries.push({
       id: `mp-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
@@ -907,13 +925,13 @@ async function logSavedRecipeToSlot(recipeId, week, day, period, multiplier = 1)
       period: validPeriod,
       foodName: ing.foodName,
       units: scaledUnits,
-      qtyLabel: formatMealQuantityText(ing.foodName, scaledUnits)
+      qtyLabel: formatMealQuantityText(ing.foodName, scaledUnits),
+      recipeId: recipe.id,
+      recipeName: recipe.name,
+      recipeBatchId: batchId,
+      recipeMult: mult
     });
-  }
-
-  recalculateMonthlyMetricsForAllFoods();
-  renderApp();
-  await persistMealPlanToSheet();
+  });
 }
 
 function ensureDraftIngredients() {
@@ -1001,26 +1019,11 @@ function renderSavedRecipesUI() {
   setText("savedRecipesCount", String(savedRecipes.length));
   renderDraftIngredientsList();
 
-  const logSelect = document.getElementById("logMealSelect");
-  if (logSelect) {
-    const prevVal = logSelect.value;
-    if (savedRecipes.length === 0) {
-      logSelect.innerHTML = `<option value="">No saved meals yet</option>`;
-    } else {
-      logSelect.innerHTML = savedRecipes
-        .map((r) => `<option value="${escapeHtml(r.id)}">${escapeHtml(r.name)} (${r.ingredients.length} ingredients)</option>`)
-        .join("");
-      if (prevVal && savedRecipes.some((r) => r.id === prevVal)) {
-        logSelect.value = prevVal;
-      }
-    }
-  }
-
   const listEl = document.getElementById("savedRecipesList");
   if (!listEl) return;
 
   if (savedRecipes.length === 0) {
-    listEl.innerHTML = `<p class="hint" style="margin:0;">Create a meal above to reuse multi-ingredient meals in one click.</p>`;
+    listEl.innerHTML = `<p class="hint" style="margin:0;">No saved meals yet. Create one below to select it from any meal dropdown.</p>`;
     return;
   }
 
@@ -1040,24 +1043,12 @@ function renderSavedRecipesUI() {
         </div>
         <ul class="saved-recipe-ing-list">${ingHtml}</ul>
         <div class="saved-recipe-actions">
-          <button type="button" class="btn btn-sm btn-primary quick-log-recipe-btn" data-recipe-id="${escapeHtml(r.id)}">Log Selected Slot</button>
           <button type="button" class="btn btn-sm btn-ghost edit-recipe-btn" data-recipe-id="${escapeHtml(r.id)}">Edit</button>
           <button type="button" class="btn btn-sm btn-ghost delete-recipe-btn" data-recipe-id="${escapeHtml(r.id)}">Delete</button>
         </div>
       </div>
     `;
   }).join("");
-
-  listEl.querySelectorAll(".quick-log-recipe-btn").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const id = btn.dataset.recipeId;
-      const week = document.getElementById("logMealWeek")?.value || 1;
-      const day = document.getElementById("logMealDay")?.value || "Monday";
-      const period = document.getElementById("logMealPeriod")?.value || "Lunch";
-      const mult = parseFloat(document.getElementById("logMealMultiplier")?.value) || 1;
-      await logSavedRecipeToSlot(id, week, day, period, mult);
-    });
-  });
 
   listEl.querySelectorAll(".edit-recipe-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -1081,7 +1072,6 @@ function renderSavedRecipesUI() {
       if (document.getElementById("recipeEditId")?.value === id) {
         resetRecipeForm();
       }
-      renderSavedRecipesUI();
       renderMealPlan();
       await persistRecipesToSheet();
     });
@@ -1111,7 +1101,7 @@ document.getElementById("recipeBuilderForm")?.addEventListener("submit", async (
     .filter((ing) => ing.foodName);
 
   if (!name) {
-    alert("Please enter a meal/recipe name.");
+    alert("Please enter a meal name.");
     return;
   }
   if (!ingredients.length) {
@@ -1136,22 +1126,8 @@ document.getElementById("recipeBuilderForm")?.addEventListener("submit", async (
   }
 
   resetRecipeForm();
-  renderSavedRecipesUI();
   renderMealPlan();
   await persistRecipesToSheet();
-});
-
-document.getElementById("logMealToSlotBtn")?.addEventListener("click", async () => {
-  const recipeId = document.getElementById("logMealSelect")?.value || "";
-  if (!recipeId) {
-    alert("Save a meal first before logging it to a slot.");
-    return;
-  }
-  const week = document.getElementById("logMealWeek")?.value || 1;
-  const day = document.getElementById("logMealDay")?.value || "Monday";
-  const period = document.getElementById("logMealPeriod")?.value || "Lunch";
-  const mult = parseFloat(document.getElementById("logMealMultiplier")?.value) || 1;
-  await logSavedRecipeToSlot(recipeId, week, day, period, mult);
 });
 
 function syncMealWeekFilterButtons() {
@@ -1161,6 +1137,40 @@ function syncMealWeekFilterButtons() {
     btn.classList.toggle("btn-secondary", active);
     btn.classList.toggle("btn-ghost", !active);
   });
+}
+
+// Groups slot items so a logged meal displays once by its meal name in the slot while still tracking each ingredient underneath
+function groupSlotEntriesForDisplay(slotItems) {
+  const groups = [];
+  const batchMap = new Map();
+
+  for (const item of slotItems) {
+    if (item.recipeName) {
+      const gKey = item.recipeBatchId || `${item.recipeName}::${item.week}::${item.day}::${item.period}`;
+      if (!batchMap.has(gKey)) {
+        const grp = {
+          kind: "meal",
+          key: gKey,
+          displayName: item.recipeName,
+          recipeId: item.recipeId || "",
+          mult: item.recipeMult || 1,
+          items: []
+        };
+        batchMap.set(gKey, grp);
+        groups.push(grp);
+      }
+      batchMap.get(gKey).items.push(item);
+    } else {
+      groups.push({
+        kind: "food",
+        key: item.id,
+        displayName: item.foodName,
+        items: [item]
+      });
+    }
+  }
+
+  return groups;
 }
 
 function renderMealPlan() {
@@ -1174,19 +1184,29 @@ function renderMealPlan() {
 
   const visibleWeeks = activeMealWeekFilter > 0 ? [activeMealWeekFilter] : MEAL_WEEKS;
 
-  const foodOptionsHtml = foods.length > 0
-    ? foods.map((f) => {
-        const qBadge = f.qtyLabel ? ` (${f.qtyLabel})` : "";
-        return `<option value="${escapeHtml(f.name)}">${escapeHtml(f.name + qBadge)}</option>`;
-      }).join("")
-    : `<option value="">No foods loaded yet</option>`;
+  // Combined dropdown: saved meals + individual foods, using the exact same single row (+) per period
+  const recipeOptionsHtml = savedRecipes.map((r) => {
+    const ingSummary = r.ingredients.map((i) => `${formatMetricVal(i.units)}× ${i.foodName}`).join(", ");
+    return `<option value="meal:${escapeHtml(r.id)}">Meal: ${escapeHtml(r.name)} (${escapeHtml(ingSummary)})</option>`;
+  }).join("");
 
-  const recipeOptionsHtml = savedRecipes.length > 0
-    ? savedRecipes.map((r) => `<option value="${escapeHtml(r.id)}">Meal: ${escapeHtml(r.name)}</option>`).join("")
-    : `<option value="">No saved meals</option>`;
+  const foodOptionsHtml = foods.map((f) => {
+    const qBadge = f.qtyLabel ? ` (${f.qtyLabel})` : "";
+    return `<option value="${escapeHtml(f.name)}">${escapeHtml(f.name + qBadge)}</option>`;
+  }).join("");
 
-  const defaultFood = foods[0]?.name || "";
-  const defaultPreview = defaultFood ? formatMealQuantityText(defaultFood, 1) : "—";
+  const combinedOptionsHtml = (recipeOptionsHtml || foodOptionsHtml)
+    ? `${recipeOptionsHtml ? `<optgroup label="Saved Meals">${recipeOptionsHtml}</optgroup>` : ""}${foodOptionsHtml ? `<optgroup label="Foods">${foodOptionsHtml}</optgroup>` : ""}`
+    : `<option value="">No foods or meals yet</option>`;
+
+  const defaultSelectVal = savedRecipes[0] ? `meal:${savedRecipes[0].id}` : (foods[0]?.name || "");
+  const getSelectionPreview = (selVal, unitsVal) => {
+    const rec = findRecipeByValue(selVal);
+    if (rec) return formatRecipeQuantitySummary(rec, unitsVal || 1);
+    if (selVal) return formatMealQuantityText(selVal, unitsVal || 1);
+    return "—";
+  };
+  const defaultPreview = getSelectionPreview(defaultSelectVal, 1);
 
   boardEl.innerHTML = visibleWeeks.map((weekNum) => {
     const weekEntries = mealEntries.filter((e) => e.week === weekNum);
@@ -1194,7 +1214,54 @@ function renderMealPlan() {
       const dayItems = mealEntries.filter((e) => e.week === weekNum && e.day === dayName);
       const periodsHtml = MEAL_PERIODS.map((periodName) => {
         const slotItems = dayItems.filter((e) => e.period === periodName);
-        const chipsHtml = slotItems.map((item) => {
+        const groupedItems = groupSlotEntriesForDisplay(slotItems);
+
+        const chipsHtml = groupedItems.map((grp) => {
+          if (grp.kind === "meal") {
+            const firstItem = grp.items[0];
+            const isEditingMult = editingMealEntryId === grp.key;
+            const isMoving = movingMealEntryId === grp.key;
+            const ingSummary = grp.items.map((it) => `${it.foodName} (${it.qtyLabel || formatMealQuantityText(it.foodName, it.units)})`).join(", ");
+
+            const qtyControlHtml = isEditingMult
+              ? `<input type="number" class="meal-qty-inline-input" data-edit-meal-mult-key="${escapeHtml(grp.key)}" min="0.05" step="0.05" value="${escapeHtml(String(grp.mult))}" aria-label="Edit meal multiplier" />`
+              : `<button type="button" class="meal-qty-edit-btn" data-start-edit-meal-mult="${escapeHtml(grp.key)}" title="Click to edit meal multiplier">${escapeHtml(formatMetricVal(grp.mult))}× meal</button>`;
+
+            const movePickerHtml = isMoving
+              ? `
+                <div class="meal-move-bar" data-move-bar-id="${escapeHtml(grp.key)}">
+                  <select class="meal-move-week">
+                    ${MEAL_WEEKS.map((w) => `<option value="${w}" ${w === weekNum ? "selected" : ""}>W${w}</option>`).join("")}
+                  </select>
+                  <select class="meal-move-day">
+                    ${MEAL_DAYS.map((d) => `<option value="${escapeHtml(d)}" ${d === dayName ? "selected" : ""}>${escapeHtml(d.slice(0, 3))}</option>`).join("")}
+                  </select>
+                  <select class="meal-move-period">
+                    ${MEAL_PERIODS.map((p) => `<option value="${escapeHtml(p)}" ${p === periodName ? "selected" : ""}>${escapeHtml(p)}</option>`).join("")}
+                  </select>
+                  <button type="button" class="btn btn-sm btn-secondary meal-confirm-move" data-move-mode="move" data-group-key="${escapeHtml(grp.key)}">Move</button>
+                  <button type="button" class="btn btn-sm btn-ghost meal-confirm-move" data-move-mode="copy" data-group-key="${escapeHtml(grp.key)}">Copy</button>
+                </div>
+              `
+              : "";
+
+            return `
+              <div class="meal-entry-chip">
+                <div class="meal-entry-main">
+                  <span class="meal-entry-name" title="${escapeHtml(grp.displayName)}">${escapeHtml(grp.displayName)}</span>
+                  <span class="meal-entry-sub" title="${escapeHtml(ingSummary)}">${escapeHtml(ingSummary)}</span>
+                  ${qtyControlHtml}
+                  ${movePickerHtml}
+                </div>
+                <div class="meal-entry-actions">
+                  <button type="button" class="meal-action-btn" data-toggle-move="${escapeHtml(grp.key)}" title="Move or copy meal">⇄</button>
+                  <button type="button" class="meal-remove-btn" data-remove-meal-group="${escapeHtml(grp.key)}" data-fallback-id="${escapeHtml(firstItem?.id || "")}" title="Remove meal">✕</button>
+                </div>
+              </div>
+            `;
+          }
+
+          const item = grp.items[0];
           const displayQty = item.qtyLabel || formatMealQuantityText(item.foodName, item.units);
           const isEditingQty = editingMealEntryId === item.id;
           const isMoving = movingMealEntryId === item.id;
@@ -1215,8 +1282,8 @@ function renderMealPlan() {
                 <select class="meal-move-period">
                   ${MEAL_PERIODS.map((p) => `<option value="${escapeHtml(p)}" ${p === item.period ? "selected" : ""}>${escapeHtml(p)}</option>`).join("")}
                 </select>
-                <button type="button" class="btn btn-sm btn-secondary meal-confirm-move" data-move-mode="move" data-entry-id="${escapeHtml(item.id)}">Move</button>
-                <button type="button" class="btn btn-sm btn-ghost meal-confirm-move" data-move-mode="copy" data-entry-id="${escapeHtml(item.id)}">Copy</button>
+                <button type="button" class="btn btn-sm btn-secondary meal-confirm-move" data-move-mode="move" data-group-key="${escapeHtml(item.id)}">Move</button>
+                <button type="button" class="btn btn-sm btn-ghost meal-confirm-move" data-move-mode="copy" data-group-key="${escapeHtml(item.id)}">Copy</button>
               </div>
             `
             : "";
@@ -1229,7 +1296,7 @@ function renderMealPlan() {
                 ${movePickerHtml}
               </div>
               <div class="meal-entry-actions">
-                <button type="button" class="meal-action-btn" data-toggle-move="${escapeHtml(item.id)}" title="Move or copy meal">⇄</button>
+                <button type="button" class="meal-action-btn" data-toggle-move="${escapeHtml(item.id)}" title="Move or copy entry">⇄</button>
                 <button type="button" class="meal-remove-btn" data-remove-meal="${escapeHtml(item.id)}" title="Remove item">✕</button>
               </div>
             </div>
@@ -1244,21 +1311,12 @@ function renderMealPlan() {
             </div>
             ${chipsHtml ? `<div class="meal-entries-list">${chipsHtml}</div>` : ""}
             <div class="meal-add-row" data-week="${weekNum}" data-day="${escapeHtml(dayName)}" data-period="${escapeHtml(periodName)}">
-              <select class="meal-food-select" aria-label="${escapeHtml(dayName)} ${escapeHtml(periodName)} food">
-                ${foodOptionsHtml}
+              <select class="meal-food-select" aria-label="${escapeHtml(dayName)} ${escapeHtml(periodName)} food or meal">
+                ${combinedOptionsHtml}
               </select>
-              <input type="number" class="meal-units-input" min="0.05" step="0.05" value="1" aria-label="Quantity units" title="Multiplier based on food Quantity label" />
+              <input type="number" class="meal-units-input" min="0.05" step="0.05" value="1" aria-label="Quantity units" title="Multiplier / units" />
               <button type="button" class="btn btn-sm btn-primary meal-add-btn">+</button>
             </div>
-            ${savedRecipes.length > 0 ? `
-              <div class="meal-quick-recipe-row" data-week="${weekNum}" data-day="${escapeHtml(dayName)}" data-period="${escapeHtml(periodName)}">
-                <select class="meal-quick-recipe-select" aria-label="Log saved meal into ${escapeHtml(dayName)} ${escapeHtml(periodName)}">
-                  ${recipeOptionsHtml}
-                </select>
-                <input type="number" class="meal-quick-recipe-mult" min="0.05" step="0.05" value="1" aria-label="Meal multiplier" title="Meal multiplier" />
-                <button type="button" class="btn btn-sm btn-secondary meal-quick-recipe-btn" title="Log all ingredients of saved meal">Log</button>
-              </div>
-            ` : ""}
           </div>
         `;
       }).join("");
@@ -1300,7 +1358,7 @@ function renderMealPlan() {
     `;
   }).join("");
 
-  // Live preview of quantity label as food or units changes
+  // Live preview of quantity label or ingredient breakdown as selection or units changes
   boardEl.querySelectorAll(".meal-add-row").forEach((row) => {
     const sel = row.querySelector(".meal-food-select");
     const inp = row.querySelector(".meal-units-input");
@@ -1308,7 +1366,7 @@ function renderMealPlan() {
     const prevEl = box?.querySelector("[data-qty-preview]");
     const syncPreview = () => {
       if (prevEl && sel) {
-        prevEl.textContent = sel.value ? formatMealQuantityText(sel.value, inp?.value || 1) : "—";
+        prevEl.textContent = getSelectionPreview(sel.value, inp?.value || 1);
       }
     };
     sel?.addEventListener("change", syncPreview);
@@ -1316,31 +1374,35 @@ function renderMealPlan() {
     syncPreview();
   });
 
-  // Add single food entry
+  // Add single food or saved meal from the unified dropdown
   boardEl.querySelectorAll(".meal-add-btn").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const row = btn.closest(".meal-add-row");
       if (!row) return;
       const sel = row.querySelector(".meal-food-select");
       const inp = row.querySelector(".meal-units-input");
-      const foodName = (sel?.value || "").trim();
-      if (!foodName) return;
+      const rawVal = (sel?.value || "").trim();
+      if (!rawVal) return;
 
       const units = Math.max(0.05, parseFloat(inp?.value) || 1);
       const week = Number(row.dataset.week);
       const day = row.dataset.day;
       const period = row.dataset.period;
-      const qtyLabel = formatMealQuantityText(foodName, units);
 
-      mealEntries.push({
-        id: `mp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        week,
-        day,
-        period,
-        foodName,
-        units,
-        qtyLabel
-      });
+      const recipe = findRecipeByValue(rawVal);
+      if (recipe) {
+        addSavedRecipeToSlot(recipe, week, day, period, units);
+      } else {
+        mealEntries.push({
+          id: `mp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          week,
+          day,
+          period,
+          foodName: rawVal,
+          units,
+          qtyLabel: formatMealQuantityText(rawVal, units)
+        });
+      }
 
       recalculateMonthlyMetricsForAllFoods();
       renderApp();
@@ -1348,19 +1410,7 @@ function renderMealPlan() {
     });
   });
 
-  // Quick-log saved meal into period slot (logs all ingredients individually)
-  boardEl.querySelectorAll(".meal-quick-recipe-btn").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const row = btn.closest(".meal-quick-recipe-row");
-      if (!row) return;
-      const recipeId = row.querySelector(".meal-quick-recipe-select")?.value || "";
-      const mult = parseFloat(row.querySelector(".meal-quick-recipe-mult")?.value) || 1;
-      if (!recipeId) return;
-      await logSavedRecipeToSlot(recipeId, row.dataset.week, row.dataset.day, row.dataset.period, mult);
-    });
-  });
-
-  // Start inline quantity edit
+  // Start inline quantity edit for individual food
   boardEl.querySelectorAll("[data-start-edit-qty]").forEach((btn) => {
     btn.addEventListener("click", () => {
       editingMealEntryId = btn.dataset.startEditQty || null;
@@ -1374,7 +1424,21 @@ function renderMealPlan() {
     });
   });
 
-  // Commit or cancel inline quantity edit
+  // Start inline multiplier edit for grouped meal
+  boardEl.querySelectorAll("[data-start-edit-meal-mult]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      editingMealEntryId = btn.dataset.startEditMealMult || null;
+      movingMealEntryId = null;
+      renderMealPlan();
+      const input = boardEl.querySelector(`[data-edit-meal-mult-key="${editingMealEntryId}"]`);
+      if (input) {
+        input.focus();
+        input.select();
+      }
+    });
+  });
+
+  // Commit or cancel inline quantity edit for individual food
   boardEl.querySelectorAll("[data-edit-qty-id]").forEach((inp) => {
     const commitQty = async () => {
       const entry = mealEntries.find((e) => e.id === inp.dataset.editQtyId);
@@ -1402,6 +1466,41 @@ function renderMealPlan() {
     inp.addEventListener("blur", commitQty);
   });
 
+  // Commit or cancel inline multiplier edit for grouped meal (scales every ingredient)
+  boardEl.querySelectorAll("[data-edit-meal-mult-key]").forEach((inp) => {
+    const commitMult = async () => {
+      const gKey = inp.dataset.editMealMultKey;
+      editingMealEntryId = null;
+      const matching = mealEntries.filter((e) => (e.recipeBatchId || `${e.recipeName}::${e.week}::${e.day}::${e.period}`) === gKey);
+      if (matching.length > 0) {
+        const nextMult = Math.max(0.05, parseFloat(inp.value) || matching[0].recipeMult || 1);
+        const prevMult = Math.max(0.05, Number(matching[0].recipeMult) || 1);
+        const factor = nextMult / prevMult;
+        matching.forEach((m) => {
+          const baseUnits = Math.max(0.05, (Number(m.units) || 1) * factor);
+          m.units = baseUnits;
+          m.qtyLabel = formatMealQuantityText(m.foodName, baseUnits);
+          m.recipeMult = nextMult;
+        });
+      }
+      recalculateMonthlyMetricsForAllFoods();
+      renderApp();
+      await persistMealPlanToSheet();
+    };
+
+    inp.addEventListener("keydown", async (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        await commitMult();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        editingMealEntryId = null;
+        renderMealPlan();
+      }
+    });
+    inp.addEventListener("blur", commitMult);
+  });
+
   // Toggle move/copy picker
   boardEl.querySelectorAll("[data-toggle-move]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -1412,32 +1511,44 @@ function renderMealPlan() {
     });
   });
 
-  // Execute move or copy
+  // Execute move or copy for single food or grouped meal
   boardEl.querySelectorAll(".meal-confirm-move").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      const id = btn.dataset.entryId;
+      const gKey = btn.dataset.groupKey;
       const mode = btn.dataset.moveMode;
       const bar = btn.closest(".meal-move-bar");
-      const entry = mealEntries.find((e) => e.id === id);
-      if (!entry || !bar) return;
+      if (!gKey || !bar) return;
 
-      const targetWeek = Number(bar.querySelector(".meal-move-week")?.value) || entry.week;
-      const targetDay = bar.querySelector(".meal-move-day")?.value || entry.day;
-      const targetPeriod = bar.querySelector(".meal-move-period")?.value || entry.period;
+      const targetWeek = Number(bar.querySelector(".meal-move-week")?.value) || 1;
+      const targetDay = bar.querySelector(".meal-move-day")?.value || "Monday";
+      const targetPeriod = bar.querySelector(".meal-move-period")?.value || "Lunch";
+
+      const batchMatches = mealEntries.filter((e) => (e.recipeBatchId || `${e.recipeName}::${e.week}::${e.day}::${e.period}`) === gKey);
+      const targets = batchMatches.length > 0 ? batchMatches : mealEntries.filter((e) => e.id === gKey);
+      if (!targets.length) return;
 
       if (mode === "move") {
-        entry.week = targetWeek;
-        entry.day = targetDay;
-        entry.period = targetPeriod;
+        targets.forEach((entry) => {
+          entry.week = targetWeek;
+          entry.day = targetDay;
+          entry.period = targetPeriod;
+        });
       } else {
-        mealEntries.push({
-          id: `mp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-          week: targetWeek,
-          day: targetDay,
-          period: targetPeriod,
-          foodName: entry.foodName,
-          units: entry.units,
-          qtyLabel: entry.qtyLabel || formatMealQuantityText(entry.foodName, entry.units)
+        const newBatchId = `meal-batch-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        targets.forEach((entry, i) => {
+          mealEntries.push({
+            id: `mp-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 7)}`,
+            week: targetWeek,
+            day: targetDay,
+            period: targetPeriod,
+            foodName: entry.foodName,
+            units: entry.units,
+            qtyLabel: entry.qtyLabel || formatMealQuantityText(entry.foodName, entry.units),
+            recipeId: entry.recipeId || "",
+            recipeName: entry.recipeName || "",
+            recipeBatchId: entry.recipeName ? newBatchId : "",
+            recipeMult: entry.recipeMult || 1
+          });
         });
       }
 
@@ -1463,7 +1574,15 @@ function renderMealPlan() {
       const sourceItems = mealEntries.filter((e) => e.week === fromWeek && e.day === fromDay);
       if (!sourceItems.length) return;
 
+      const batchRemap = new Map();
       sourceItems.forEach((src, i) => {
+        let nextBatch = "";
+        if (src.recipeBatchId) {
+          if (!batchRemap.has(src.recipeBatchId)) {
+            batchRemap.set(src.recipeBatchId, `meal-batch-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 5)}`);
+          }
+          nextBatch = batchRemap.get(src.recipeBatchId);
+        }
         mealEntries.push({
           id: `mp-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
           week: toWeek,
@@ -1471,7 +1590,11 @@ function renderMealPlan() {
           period: src.period,
           foodName: src.foodName,
           units: src.units,
-          qtyLabel: src.qtyLabel || formatMealQuantityText(src.foodName, src.units)
+          qtyLabel: src.qtyLabel || formatMealQuantityText(src.foodName, src.units),
+          recipeId: src.recipeId || "",
+          recipeName: src.recipeName || "",
+          recipeBatchId: nextBatch,
+          recipeMult: src.recipeMult || 1
         });
       });
 
@@ -1481,7 +1604,24 @@ function renderMealPlan() {
     });
   });
 
-  // Remove meal entry
+  // Remove grouped meal entry
+  boardEl.querySelectorAll("[data-remove-meal-group]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const gKey = btn.dataset.removeMealGroup;
+      const fallbackId = btn.dataset.fallbackId;
+      mealEntries = mealEntries.filter((e) => {
+        const itemGKey = e.recipeBatchId || `${e.recipeName}::${e.week}::${e.day}::${e.period}`;
+        return itemGKey !== gKey && e.id !== fallbackId;
+      });
+      if (editingMealEntryId === gKey) editingMealEntryId = null;
+      if (movingMealEntryId === gKey) movingMealEntryId = null;
+      recalculateMonthlyMetricsForAllFoods();
+      renderApp();
+      await persistMealPlanToSheet();
+    });
+  });
+
+  // Remove single food entry
   boardEl.querySelectorAll("[data-remove-meal]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const id = btn.dataset.removeMeal;
