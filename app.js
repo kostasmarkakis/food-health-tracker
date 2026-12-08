@@ -482,7 +482,7 @@ function setStatus(msg) {
   setText("syncStatus", msg);
 }
 
-// --- Scoring & Weekly Quantity Normalization ---
+// --- Scoring & Monthly Quantity Normalization ---
 function computeHealthScore(nutriGrade, yuka, off, epi) {
   const nutriNum = NUTRI_MAP[(nutriGrade || "C").toUpperCase()] ?? 50;
   return (nutriNum + Number(yuka || 0) + Number(off || 0) + Number(epi || 50)) / 4;
@@ -719,7 +719,7 @@ async function persistMealPlanToSheet() {
   const { sheetId } = getSettings();
   await ensureMealPlanSheetExists(sheetId);
 
-  const headerRow = ["Week", "Day", "Period", "Food Name", "Ratio", "Quantity Label"];
+  const headerRow = ["Week", "Day", "Period", "Food Name", "Units", "Quantity Label"];
   const dataRows = mealEntries.map((e) => [
     e.week,
     e.day,
@@ -1361,16 +1361,16 @@ async function saveDetailFieldEdit(food, fieldKey, rawValue) {
   const prevName = food.name;
   food[fieldKey] = nextVal;
 
-  if (fieldKey === "grams" || fieldKey === "freq") {
-    food.weeklyGrams = (Number(food.grams) || 0) * (Number(food.freq) || 0);
+  if (fieldKey === "grams" || fieldKey === "ratio") {
+    food.monthlyGrams = getEffectiveMonthlyGrams(food);
   }
 
   if (fieldKey === "nutri" || fieldKey === "yuka" || fieldKey === "off" || fieldKey === "epi") {
     food.healthScore = computeHealthScore(food.nutri, food.yuka, food.off, food.epi);
   }
 
-  if (["nutri", "yuka", "off", "epi", "grams", "freq"].includes(fieldKey)) {
-    food.impact = computeDietaryImpact(food.healthScore, getEffectiveWeeklyGrams(food));
+  if (["nutri", "yuka", "off", "epi", "grams", "ratio"].includes(fieldKey)) {
+    food.impact = computeDietaryImpact(food.healthScore, getEffectiveMonthlyGrams(food));
   }
 
   if (fieldKey === "name" && prevName !== nextVal) {
@@ -1762,11 +1762,11 @@ function renderColumnCell(food, colKey) {
   if (colKey === "grams") {
     return `<td>${escapeHtml(formatMetricVal(food.grams ?? 0))}</td>`;
   }
-  if (colKey === "freq") {
-    return `<td>${escapeHtml(formatMetricVal(food.freq ?? 0))}</td>`;
+  if (colKey === "ratio") {
+    return `<td>${escapeHtml(formatMetricVal(getEffectiveMonthlyRatio(food)))}</td>`;
   }
-  if (colKey === "weeklyGrams") {
-    return `<td>${escapeHtml(formatMetricVal(getEffectiveWeeklyGrams(food)))}</td>`;
+  if (colKey === "monthlyGrams") {
+    return `<td>${escapeHtml(formatMetricVal(getEffectiveMonthlyGrams(food)))}</td>`;
   }
   if (colKey === "impact") {
     return `<td>${Number(food.impact).toFixed(1)}</td>`;
@@ -2528,7 +2528,7 @@ document.querySelectorAll('#columnToggles input[type="checkbox"], [data-col-chec
   });
 });
 
-// Quantities & Freq toggle button
+// Quantities & Ratio toggle button
 document.querySelectorAll('#toggleQuantitiesGroupBtn, button[data-col], .col-toggle-btn[data-col]').forEach((btn) => {
   btn.addEventListener("click", (e) => {
     e.preventDefault();
