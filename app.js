@@ -16,10 +16,10 @@ const CORE_COLUMNS = [
 ];
 
 const QUANTITY_COLUMNS = [
-  { key: "qtyLabel", label: "Quantity" },
-  { key: "grams", label: "Qty (g)" },
-  { key: "freq", label: "Freq / wk" },
-  { key: "weeklyGrams", label: "Weekly Qty (g)" }
+  { key: "qtyLabel", label: "Base Unit" },
+  { key: "grams", label: "Base Qty (g)" },
+  { key: "ratio", label: "Monthly Ratio" },
+  { key: "monthlyGrams", label: "Monthly Qty (g)" }
 ];
 
 const IMPACT_COLUMNS = [
@@ -55,7 +55,7 @@ const ALL_COLUMN_DEFS = [
   ...ENERGY_COLUMNS
 ];
 
-const READONLY_DETAIL_KEYS = new Set(["healthScore", "weeklyGrams", "impact"]);
+const READONLY_DETAIL_KEYS = new Set(["healthScore", "monthlyGrams", "impact"]);
 const NUTRIENT_OR_ENERGY_KEYS = new Set([
   ...NUTRIENT_COLUMNS.map((c) => c.key),
   ...ENERGY_COLUMNS.map((c) => c.key)
@@ -70,25 +70,25 @@ const DEFAULT_VISIBLE_KEYS = [
   "impact"
 ];
 
-const WEEKLY_NUTRIENT_TARGETS = [
-  { key: "fiber", target: 175 },
-  { key: "protein", target: 392 },
-  { key: "potassium", target: 24500 },
-  { key: "magnesium", target: 2450 },
-  { key: "calcium", target: 7000 },
-  { key: "iron", target: 77 },
-  { key: "vitC", target: 700 },
-  { key: "vitA", target: 5250 },
-  { key: "vitB12", target: 28 }
+const MONTHLY_NUTRIENT_TARGETS = [
+  { key: "fiber", target: 700 },
+  { key: "protein", target: 1568 },
+  { key: "potassium", target: 98000 },
+  { key: "magnesium", target: 9800 },
+  { key: "calcium", target: 28000 },
+  { key: "iron", target: 308 },
+  { key: "vitC", target: 2800 },
+  { key: "vitA", target: 21000 },
+  { key: "vitB12", target: 112 }
 ];
 
-const WEEKLY_GUARDRAIL_LIMITS = [
-  { key: "calories", limit: 14000 },
-  { key: "totalFat", limit: 490 },
-  { key: "satFat", limit: 154 },
-  { key: "carbs", limit: 1820 },
-  { key: "sugars", limit: 630 },
-  { key: "sodium", limit: 14000 }
+const MONTHLY_GUARDRAIL_LIMITS = [
+  { key: "calories", limit: 56000 },
+  { key: "totalFat", limit: 1960 },
+  { key: "satFat", limit: 616 },
+  { key: "carbs", limit: 7280 },
+  { key: "sugars", limit: 2520 },
+  { key: "sodium", limit: 56000 }
 ];
 
 const PER_100G_NUTRIENT_GOOD = {
@@ -136,7 +136,7 @@ const PER_100G_GUARDRAIL_WARN = {
 const COLS_STORAGE_KEY = "fht_visible_columns";
 const TOP_METRIC_STORAGE_KEY = "fht_top_metric";
 const PHOTOS_STORAGE_KEY = "fht_product_photos";
-const SERVING_GRAMS_PER_DAY_DIVISOR = 7 * 236.109032; // Aligns 9420.75 g/wk -> ~5.7 servings/day
+const SERVING_GRAMS_PER_DAY_DIVISOR = 28 * 236.109032; // 4-week monthly equivalent (~5.7 servings/day)
 
 let tokenClient = null;
 let accessToken = null;
@@ -379,8 +379,8 @@ function getFieldLabel(field) {
   if (field === "name") return "Product Name";
   if (field === "qtyLabel") return "Quantity Label";
   if (field === "grams") return "Quantity (grams)";
-  if (field === "freq") return "Frequency (per week)";
-  if (field === "weeklyGrams") return "Weekly Quantity (g)";
+  if (field === "ratio") return "Monthly Ratio";
+  if (field === "monthlyGrams") return "Monthly Quantity (g)";
   if (field === "nutri") return "Nutri-Score";
   if (field === "yuka") return "Yuka Score";
   if (field === "off") return "Open Food Facts";
@@ -488,28 +488,72 @@ function computeHealthScore(nutriGrade, yuka, off, epi) {
   return (nutriNum + Number(yuka || 0) + Number(off || 0) + Number(epi || 50)) / 4;
 }
 
-function computeDietaryImpact(healthScore, weeklyGrams) {
-  return (Number(healthScore || 0) - 50) * (Number(weeklyGrams || 0) / 100);
+function computeDietaryImpact(healthScore, monthlyGrams) {
+  return (Number(healthScore || 0) - 50) * (Number(monthlyGrams || 0) / 100);
 }
 
-function resolveWeeklyGramsFromRow(row, map, grams, freq) {
-  if (map.weeklyQty >= 0 && row[map.weeklyQty] !== undefined && row[map.weeklyQty] !== "") {
-    const parsedWeekly = parseNum(row[map.weeklyQty]);
-    if (parsedWeekly !== null && parsedWeekly >= 0) {
-      return parsedWeekly;
+function getMealPlanMonthlyRatioSum(foodName) {
+  const target = normKey(foodName);
+  if (!target || !Array.isArray(mealEntries) || !mealEntries.length) return null;
+  let sum = 0;
+  let matched = false;
+  for (const entry of mealEntries) {
+    if (normKey(entry.foodName) === target) {
+      const u = parseNum(entry.units);
+      sum += u !== null && u > 0 ? u : 1;
+      matched = true;
     }
   }
-  const g = Number.isFinite(grams) && grams > 0 ? grams : 0;
-  const f = Number.isFinite(freq) && freq > 0 ? freq : 0;
-  return g * f;
+  return matched ? sum : null;
 }
 
-function getEffectiveWeeklyGrams(food) {
-  const direct = parseNum(food?.weeklyGrams);
+function resolveMonthlyGramsFromRow(row, map, grams, ratio, foodName = "") {
+  const planRatio = getMealPlanMonthlyRatioSum(foodName);
+  const g = Number.isFinite(grams) && grams > 0 ? grams : 0;
+  if (planRatio !== null) {
+    return g * planRatio;
+  }
+  if (map.monthlyQty >= 0 && row[map.monthlyQty] !== undefined && row[map.monthlyQty] !== "") {
+    const parsedMonthly = parseNum(row[map.monthlyQty]);
+    if (parsedMonthly !== null && parsedMonthly >= 0) {
+      return parsedMonthly;
+    }
+  }
+  const r = Number.isFinite(ratio) && ratio > 0 ? ratio : 0;
+  return g * r;
+}
+
+function getEffectiveMonthlyRatio(food) {
+  const planRatio = getMealPlanMonthlyRatioSum(food?.name);
+  if (planRatio !== null) return planRatio;
+  const direct = parseNum(food?.ratio);
   if (direct !== null && direct >= 0) return direct;
+  return 0;
+}
+
+function getEffectiveMonthlyGrams(food) {
   const g = parseNum(food?.grams) ?? 0;
-  const f = parseNum(food?.freq) ?? 0;
-  return g * f;
+  const planRatio = getMealPlanMonthlyRatioSum(food?.name);
+  if (planRatio !== null) {
+    return g * planRatio;
+  }
+  const direct = parseNum(food?.monthlyGrams);
+  if (direct !== null && direct >= 0) return direct;
+  const r = parseNum(food?.ratio) ?? 0;
+  return g * r;
+}
+
+function recalculateMonthlyMetricsForAllFoods() {
+  for (const f of foods) {
+    const planRatio = getMealPlanMonthlyRatioSum(f.name);
+    if (planRatio !== null) {
+      f.ratio = planRatio;
+    }
+    const mGrams = getEffectiveMonthlyGrams(f);
+    f.monthlyGrams = mGrams;
+    f.healthScore = computeHealthScore(f.nutri, f.yuka, f.off, f.epi);
+    f.impact = computeDietaryImpact(f.healthScore, mGrams);
+  }
 }
 
 function parseLookupSheet(values) {
@@ -589,7 +633,7 @@ function findFoodByName(name) {
 }
 
 function formatMealQuantityText(foodName, units) {
-  const u = Math.max(0.25, Number(units) || 1);
+  const u = Math.max(0.05, Number(units) || 1);
   const food = findFoodByName(foodName);
   const baseLabel = (food?.qtyLabel || "").trim();
   const unitStr = formatMetricVal(u);
@@ -675,7 +719,7 @@ async function persistMealPlanToSheet() {
   const { sheetId } = getSettings();
   await ensureMealPlanSheetExists(sheetId);
 
-  const headerRow = ["Week", "Day", "Period", "Food Name", "Units", "Quantity Label"];
+  const headerRow = ["Week", "Day", "Period", "Food Name", "Ratio", "Quantity Label"];
   const dataRows = mealEntries.map((e) => [
     e.week,
     e.day,
@@ -724,8 +768,9 @@ async function fetchMealPlanData() {
   }
   const data = await res.json();
   mealEntries = parseMealPlanRows(data.values || []);
+  recalculateMonthlyMetricsForAllFoods();
   setText("mealPlanStatus", `Loaded ${mealEntries.length} meal entries from "${MEAL_SHEET_NAME}"`);
-  renderMealPlan();
+  renderApp();
 }
 
 function syncMealWeekFilterButtons() {
@@ -768,7 +813,7 @@ function renderMealPlan() {
           const isMoving = movingMealEntryId === item.id;
 
           const qtyControlHtml = isEditingQty
-            ? `<input type="number" class="meal-qty-inline-input" data-edit-qty-id="${escapeHtml(item.id)}" min="0.25" step="0.25" value="${escapeHtml(String(item.units))}" aria-label="Edit units" />`
+            ? `<input type="number" class="meal-qty-inline-input" data-edit-qty-id="${escapeHtml(item.id)}" min="0.05" step="0.05" value="${escapeHtml(String(item.units))}" aria-label="Edit units" />`
             : `<button type="button" class="meal-qty-edit-btn" data-start-edit-qty="${escapeHtml(item.id)}" title="Click to edit quantity">${escapeHtml(displayQty)}</button>`;
 
           const movePickerHtml = isMoving
@@ -815,7 +860,7 @@ function renderMealPlan() {
               <select class="meal-food-select" aria-label="${escapeHtml(dayName)} ${escapeHtml(periodName)} food">
                 ${foodOptionsHtml}
               </select>
-              <input type="number" class="meal-units-input" min="0.25" step="0.25" value="1" aria-label="Quantity units" title="Multiplier based on food Quantity label" />
+              <input type="number" class="meal-units-input" min="0.05" step="0.05" value="1" aria-label="Quantity units" title="Multiplier based on food Quantity label" />
               <button type="button" class="btn btn-sm btn-primary meal-add-btn">+</button>
             </div>
           </div>
@@ -885,7 +930,7 @@ function renderMealPlan() {
       const foodName = (sel?.value || "").trim();
       if (!foodName) return;
 
-      const units = Math.max(0.25, parseFloat(inp?.value) || 1);
+      const units = Math.max(0.05, parseFloat(inp?.value) || 1);
       const week = Number(row.dataset.week);
       const day = row.dataset.day;
       const period = row.dataset.period;
@@ -901,7 +946,8 @@ function renderMealPlan() {
         qtyLabel
       });
 
-      renderMealPlan();
+      recalculateMonthlyMetricsForAllFoods();
+      renderApp();
       await persistMealPlanToSheet();
     });
   });
@@ -926,11 +972,12 @@ function renderMealPlan() {
       const entry = mealEntries.find((e) => e.id === inp.dataset.editQtyId);
       editingMealEntryId = null;
       if (entry) {
-        const nextUnits = Math.max(0.25, parseFloat(inp.value) || entry.units || 1);
+        const nextUnits = Math.max(0.05, parseFloat(inp.value) || entry.units || 1);
         entry.units = nextUnits;
         entry.qtyLabel = formatMealQuantityText(entry.foodName, nextUnits);
       }
-      renderMealPlan();
+      recalculateMonthlyMetricsForAllFoods();
+      renderApp();
       await persistMealPlanToSheet();
     };
 
@@ -987,7 +1034,8 @@ function renderMealPlan() {
       }
 
       movingMealEntryId = null;
-      renderMealPlan();
+      recalculateMonthlyMetricsForAllFoods();
+      renderApp();
       await persistMealPlanToSheet();
     });
   });
@@ -1019,7 +1067,8 @@ function renderMealPlan() {
         });
       });
 
-      renderMealPlan();
+      recalculateMonthlyMetricsForAllFoods();
+      renderApp();
       await persistMealPlanToSheet();
     });
   });
@@ -1031,7 +1080,8 @@ function renderMealPlan() {
       mealEntries = mealEntries.filter((e) => e.id !== id);
       if (editingMealEntryId === id) editingMealEntryId = null;
       if (movingMealEntryId === id) movingMealEntryId = null;
-      renderMealPlan();
+      recalculateMonthlyMetricsForAllFoods();
+      renderApp();
       await persistMealPlanToSheet();
     });
   });
@@ -1120,8 +1170,8 @@ async function fetchSheetData() {
     name: headers.findIndex((h) => h === "product name" || h.includes("product") || h === "food"),
     qtyLabel: headers.findIndex((h) => h === "quantity"),
     grams: headers.findIndex((h) => h.includes("quantity (grams)") || h.includes("grams")),
-    freq: headers.findIndex((h) => h.includes("frequency") || h.includes("freq")),
-    weeklyQty: headers.findIndex((h) => h === "weekly quantity" || h.includes("weekly quantity")),
+    ratio: headers.findIndex((h) => h === "monthly ratio" || h === "ratio" || h.includes("frequency") || h.includes("freq")),
+    monthlyQty: headers.findIndex((h) => h === "monthly quantity" || h.includes("monthly quantity") || h === "weekly quantity" || h.includes("weekly quantity")),
     nutri: headers.findIndex((h) => h === "nutri" || h.includes("nutri")),
     yuka: headers.findIndex((h) => h === "yuka" || h.includes("yuka")),
     off: headers.findIndex((h) => h === "off" || h.includes("off")),
@@ -1148,10 +1198,12 @@ async function fetchSheetData() {
       const sheetScore = headerMap.score >= 0 ? parseNum(row[headerMap.score]) : null;
       const healthScore = sheetScore !== null ? sheetScore : computeHealthScore(nutri, yuka, off, epi);
       const grams = headerMap.grams >= 0 ? (parseNum(row[headerMap.grams]) ?? 0) : 0;
-      const freq = headerMap.freq >= 0 ? (parseNum(row[headerMap.freq]) ?? 0) : 0;
-      const weeklyGrams = resolveWeeklyGramsFromRow(row, headerMap, grams, freq);
+      const sheetRatio = headerMap.ratio >= 0 ? (parseNum(row[headerMap.ratio]) ?? 0) : 0;
+      const planRatio = getMealPlanMonthlyRatioSum(name);
+      const ratio = planRatio !== null ? planRatio : sheetRatio;
+      const monthlyGrams = resolveMonthlyGramsFromRow(row, headerMap, grams, ratio, name);
       const sheetImpact = headerMap.impact >= 0 ? parseNum(row[headerMap.impact]) : null;
-      const impact = sheetImpact !== null ? sheetImpact : computeDietaryImpact(healthScore, weeklyGrams);
+      const impact = planRatio !== null ? computeDietaryImpact(healthScore, monthlyGrams) : (sheetImpact !== null ? sheetImpact : computeDietaryImpact(healthScore, monthlyGrams));
 
       return {
         rowNumber: idx + 2,
@@ -1163,8 +1215,8 @@ async function fetchSheetData() {
         epi,
         healthScore,
         grams,
-        freq,
-        weeklyGrams,
+        ratio,
+        monthlyGrams,
         impact
       };
     });
@@ -1190,7 +1242,7 @@ async function appendFoodRow(item) {
   row[0] = item.name;
   row[1] = item.qtyLabel || `${item.grams}g`;
   row[2] = item.grams;
-  row[3] = item.freq;
+  row[3] = item.ratio;
   row[4] = `=C${nextRow}*D${nextRow}`;
   row[5] = item.nutri;
   row[6] = item.yuka;
@@ -1349,7 +1401,7 @@ async function saveDetailFieldEdit(food, fieldKey, rawValue) {
       name: headerMap.name >= 0 ? headerMap.name : 0,
       qtyLabel: headerMap.qtyLabel >= 0 ? headerMap.qtyLabel : 1,
       grams: headerMap.grams >= 0 ? headerMap.grams : 2,
-      freq: headerMap.freq >= 0 ? headerMap.freq : 3,
+      ratio: headerMap.ratio >= 0 ? headerMap.ratio : 3,
       nutri: headerMap.nutri >= 0 ? headerMap.nutri : 5,
       yuka: headerMap.yuka >= 0 ? headerMap.yuka : 6,
       off: headerMap.off >= 0 ? headerMap.off : 7,
@@ -1382,22 +1434,22 @@ async function saveDetailFieldEdit(food, fieldKey, rawValue) {
 
 // --- Nutrient, Energy & Dashboard Indicators Computation ---
 function computeBreakdowns(foodList, lookupMap) {
-  const weeklyTotals = {};
+  const monthlyTotals = {};
   for (const col of [...NUTRIENT_COLUMNS, ...ENERGY_COLUMNS]) {
-    weeklyTotals[col.key] = 0;
+    monthlyTotals[col.key] = 0;
   }
 
-  let totalWeeklyGrams = 0;
+  let totalMonthlyGrams = 0;
   let weightedHealthSum = 0;
 
   for (const f of foodList || []) {
-    const wGrams = getEffectiveWeeklyGrams(f);
-    if (wGrams <= 0) continue;
+    const mGrams = getEffectiveMonthlyGrams(f);
+    if (mGrams <= 0) continue;
 
-    totalWeeklyGrams += wGrams;
+    totalMonthlyGrams += mGrams;
     const hScore = Number(f.healthScore);
     if (Number.isFinite(hScore)) {
-      weightedHealthSum += hScore * wGrams;
+      weightedHealthSum += hScore * mGrams;
     }
 
     const lookup = lookupMap?.[normKey(f.name)];
@@ -1406,7 +1458,7 @@ function computeBreakdowns(foodList, lookupMap) {
     for (const col of [...NUTRIENT_COLUMNS, ...ENERGY_COLUMNS]) {
       const per100g = lookup[col.key];
       if (typeof per100g === "number" && Number.isFinite(per100g)) {
-        weeklyTotals[col.key] += (per100g * wGrams) / 100;
+        monthlyTotals[col.key] += (per100g * mGrams) / 100;
       }
     }
   }
@@ -1423,8 +1475,8 @@ function computeBreakdowns(foodList, lookupMap) {
     vitB12: "Vitamin B12"
   };
 
-  const coverageItems = WEEKLY_NUTRIENT_TARGETS.map(({ key, target }) => {
-    const total = weeklyTotals[key] || 0;
+  const coverageItems = MONTHLY_NUTRIENT_TARGETS.map(({ key, target }) => {
+    const total = monthlyTotals[key] || 0;
     const ratio = target > 0 ? (total / target) * 100 : 0;
     const cappedRatio = Math.min(1, target > 0 ? total / target : 0);
     return {
@@ -1446,8 +1498,8 @@ function computeBreakdowns(foodList, lookupMap) {
     sodium: "Sodium"
   };
 
-  const guardrailItems = WEEKLY_GUARDRAIL_LIMITS.map(({ key, limit }) => {
-    const total = weeklyTotals[key] || 0;
+  const guardrailItems = MONTHLY_GUARDRAIL_LIMITS.map(({ key, limit }) => {
+    const total = monthlyTotals[key] || 0;
     const adherence = total <= 0 ? 100 : 100 * Math.min(1, limit / total);
     return {
       key,
@@ -1458,7 +1510,7 @@ function computeBreakdowns(foodList, lookupMap) {
     };
   });
 
-  const foodQualityScore = totalWeeklyGrams > 0 ? weightedHealthSum / totalWeeklyGrams : null;
+  const foodQualityScore = totalMonthlyGrams > 0 ? weightedHealthSum / totalMonthlyGrams : null;
 
   const positiveCapped = coverageItems
     .map((c) => Math.max(1e-6, c.cappedRatio))
@@ -1472,8 +1524,8 @@ function computeBreakdowns(foodList, lookupMap) {
     ? guardrailItems.reduce((acc, g) => acc + g.adherence, 0) / guardrailItems.length
     : null;
 
-  const servingsPerDay = totalWeeklyGrams > 0
-    ? totalWeeklyGrams / SERVING_GRAMS_PER_DAY_DIVISOR
+  const servingsPerDay = totalMonthlyGrams > 0
+    ? totalMonthlyGrams / SERVING_GRAMS_PER_DAY_DIVISOR
     : 0;
 
   const overallHealthScore =
@@ -1482,8 +1534,8 @@ function computeBreakdowns(foodList, lookupMap) {
       : null;
 
   return {
-    totalWeeklyGrams,
-    weeklyTotals,
+    totalMonthlyGrams,
+    monthlyTotals,
     coverageItems,
     guardrailItems,
     servingsPerDay,
@@ -1577,7 +1629,7 @@ function renderBreakdownPanels() {
         <div class="breakdown-item ${cls}">
           <div>
             <div class="breakdown-title">${escapeHtml(item.label)}</div>
-            <div class="breakdown-sub">${formatMetricVal(item.total)} / ${formatMetricVal(item.target)} wk</div>
+            <div class="breakdown-sub">${formatMetricVal(item.total)} / ${formatMetricVal(item.target)} 4-wk</div>
           </div>
           <span class="badge breakdown-metric ${cls}">${item.ratio.toFixed(1)}%</span>
         </div>
@@ -1662,7 +1714,7 @@ function getSortValue(food, field) {
   if (field === "name") return String(food.name || "").toLowerCase();
   if (field === "qtyLabel") return String(food.qtyLabel || "").toLowerCase();
   if (field === "nutri") return NUTRI_RANK[food.nutri] || 0;
-  if (field === "weeklyGrams") return getEffectiveWeeklyGrams(food);
+  if (field === "monthlyGrams") return getEffectiveMonthlyGrams(food);
   if (field in food) return Number(food[field]) || 0;
   const lookup = lookupByName?.[normKey(food.name)];
   return Number(lookup?.[field]) || 0;
@@ -1859,7 +1911,7 @@ function getDetailFieldRawValue(food, fieldKey) {
   if (fieldKey === "name") return food.name ?? "";
   if (fieldKey === "qtyLabel") return food.qtyLabel ?? "";
   if (fieldKey === "grams") return String(food.grams ?? 0);
-  if (fieldKey === "freq") return String(food.freq ?? 0);
+  if (fieldKey === "ratio") return String(getEffectiveMonthlyRatio(food));
   if (fieldKey === "nutri") return food.nutri ?? "C";
   if (fieldKey === "yuka") return String(food.yuka ?? 0);
   if (fieldKey === "off") return String(food.off ?? 0);
@@ -1909,7 +1961,7 @@ async function renderDetailPanel() {
   layout?.classList.add("has-detail");
 
   setText("detailProductName", food.name);
-  setText("detailSubMeta", `Qty: ${food.qtyLabel || "—"} • Portion: ${formatMetricVal(food.grams)}g • Freq: ${formatMetricVal(food.freq)}/wk • Weekly: ${formatMetricVal(getEffectiveWeeklyGrams(food))}g/wk`);
+  setText("detailSubMeta", `Base: ${food.qtyLabel || "—"} (${formatMetricVal(food.grams)}g) • Ratio: ${formatMetricVal(getEffectiveMonthlyRatio(food))}x • Monthly: ${formatMetricVal(getEffectiveMonthlyGrams(food))}g/4wk`);
 
   const manualUrl = productPhotos[normKey(food.name)] || "";
   const urlInputEl = document.getElementById("detailPhotoUrlInput");
@@ -1993,10 +2045,10 @@ async function renderDetailPanel() {
   const lookup = lookupByName[normKey(food.name)] || {};
   const infoRows = [
     { key: "name", label: "Product Name", val: food.name, rowClass: "" },
-    { key: "qtyLabel", label: "Quantity Label", val: food.qtyLabel || "—", rowClass: "" },
-    { key: "grams", label: "Quantity (grams)", val: formatMetricVal(food.grams), rowClass: "" },
-    { key: "freq", label: "Frequency (per week)", val: formatMetricVal(food.freq), rowClass: "" },
-    { key: "weeklyGrams", label: "Weekly Quantity (g)", val: formatMetricVal(getEffectiveWeeklyGrams(food)), rowClass: "" },
+    { key: "qtyLabel", label: "Base Unit Label", val: food.qtyLabel || "—", rowClass: "" },
+    { key: "grams", label: "Base Quantity (g)", val: formatMetricVal(food.grams), rowClass: "" },
+    { key: "ratio", label: "Monthly Ratio (x)", val: `${formatMetricVal(getEffectiveMonthlyRatio(food))}x`, rowClass: "" },
+    { key: "monthlyGrams", label: "Monthly Quantity (g)", val: formatMetricVal(getEffectiveMonthlyGrams(food)), rowClass: "" },
     { key: "nutri", label: "Nutri-Score", val: food.nutri, rowClass: "" },
     { key: "yuka", label: "Yuka Score", val: food.yuka, rowClass: "" },
     { key: "off", label: "Open Food Facts", val: food.off, rowClass: "" },
@@ -2323,14 +2375,14 @@ function renderApp() {
   const topListEl = document.getElementById("topFoodsList");
   if (topListEl) {
     topListEl.innerHTML = top.map((f) => {
-      const wGrams = getEffectiveWeeklyGrams(f);
+      const mGrams = getEffectiveMonthlyGrams(f);
       const metricVal = isHealthMode ? (Number(f.healthScore) || 0) : (Number(f.impact) || 0);
       const metricLabel = isHealthMode ? "Health Score" : "Dietary Impact";
       return `
         <div class="food-item">
           <div>
             <strong>${escapeHtml(f.name)}</strong>
-            <div class="food-meta">Nutri ${f.nutri} • Yuka ${f.yuka} • OFF ${f.off} • Epi ${f.epi}${wGrams ? ` • ${formatMetricVal(wGrams)}g/wk` : ""}</div>
+            <div class="food-meta">Nutri ${f.nutri} • Yuka ${f.yuka} • OFF ${f.off} • Epi ${f.epi}${mGrams ? ` • ${formatMetricVal(mGrams)}g/4wk` : ""}</div>
           </div>
           <span class="badge ${scoreBadgeClass(metricVal)}" title="${metricLabel}">${metricVal.toFixed(1)}</span>
         </div>
@@ -2566,7 +2618,7 @@ document.getElementById("addFoodForm")?.addEventListener("submit", async (e) => 
     epi,
     healthScore: computeHealthScore(nutri, yuka, off, epi),
     grams: parseFloat(document.getElementById("fGrams").value) || 0,
-    freq: parseFloat(document.getElementById("fFreq").value) || 0
+    ratio: parseFloat(document.getElementById("fRatio")?.value) || 1
   };
   await appendFoodRow(item);
   e.target.reset();

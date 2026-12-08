@@ -87,7 +87,7 @@
       <div class="card-header">
         <div>
           <h2>Coverage Ratio Breakdown (Nutrients)</h2>
-          <p class="hint" style="margin-bottom:0;">Weekly intake vs. target (Weekly Total ÷ Weekly Target)</p>
+          <p class="hint" style="margin-bottom:0;">4-week monthly intake vs. monthly target (Monthly Total ÷ 4-Week Target)</p>
         </div>
         <button type="button" class="btn btn-ghost breakdown-close-btn" data-close-panel="coverageRatioPanel">✕</button>
       </div>
@@ -98,7 +98,7 @@
       <div class="card-header">
         <div>
           <h2>Energy Breakdown</h2>
-          <p class="hint" style="margin-bottom:0;">Adherence score (0–100) &amp; weekly intake vs. reference limit</p>
+          <p class="hint" style="margin-bottom:0;">Adherence score (0–100) &amp; 4-week monthly intake vs. monthly limit</p>
         </div>
         <button type="button" class="btn btn-ghost breakdown-close-btn" data-close-panel="guardrailAdherencePanel">✕</button>
       </div>
@@ -107,7 +107,7 @@
 
     <div class="card">
       <div class="card-header">
-        <h2>Top Weekly Drivers</h2>
+        <h2>Top Monthly Drivers</h2>
         <div class="row-actions">
           <select id="topMetricSelect" aria-label="Rank Top 10 by">
             <option value="impact" selected>Dietary Impact</option>
@@ -345,8 +345,8 @@
               <input type="number" id="fGrams" min="0" step="any" value="100" />
             </label>
             <label>
-              Frequency (per week)
-              <input type="number" id="fFreq" min="0" step="any" value="1" />
+              Monthly Ratio (x base)
+              <input type="number" id="fRatio" min="0.05" step="any" value="1" />
             </label>
           </div>
 
