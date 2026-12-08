@@ -1512,17 +1512,13 @@ function computeBreakdowns(foodList, lookupMap) {
 
   const foodQualityScore = totalMonthlyGrams > 0 ? weightedHealthSum / totalMonthlyGrams : null;
 
-  const hasMealPlanEntries = Array.isArray(mealEntries) && mealEntries.length > 0;
-  let nutrientCompleteness = 0;
-  if (totalMonthlyGrams > 0 && hasMealPlanEntries) {
-    const positiveCapped = coverageItems
-      .map((c) => Math.max(1e-6, c.cappedRatio))
-      .filter((v) => Number.isFinite(v));
-    const geoMean = positiveCapped.length > 0
-      ? Math.exp(positiveCapped.reduce((acc, v) => acc + Math.log(v), 0) / positiveCapped.length)
-      : 0;
-    nutrientCompleteness = geoMean * 100;
-  }
+  const positiveCapped = coverageItems
+    .map((c) => Math.max(1e-6, c.cappedRatio))
+    .filter((v) => Number.isFinite(v));
+  const geoMean = positiveCapped.length > 0
+    ? Math.exp(positiveCapped.reduce((acc, v) => acc + Math.log(v), 0) / positiveCapped.length)
+    : 0;
+  const nutrientCompleteness = totalMonthlyGrams > 0 ? geoMean * 100 : 0;
 
   const guardrailScore = guardrailItems.length > 0
     ? guardrailItems.reduce((acc, g) => acc + g.adherence, 0) / guardrailItems.length
