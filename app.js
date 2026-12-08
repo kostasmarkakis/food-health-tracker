@@ -1500,7 +1500,7 @@ function computeBreakdowns(foodList, lookupMap) {
 
   const guardrailItems = MONTHLY_GUARDRAIL_LIMITS.map(({ key, limit }) => {
     const total = monthlyTotals[key] || 0;
-    const adherence = total <= 0 ? 100 : 100 * Math.min(1, limit / total);
+    const adherence = total <= 0 ? 0 : 100 * Math.min(1, limit / total);
     return {
       key,
       label: guardrailLabels[key] || key,
