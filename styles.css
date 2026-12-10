@@ -717,6 +717,17 @@ select {
   text-align: left;
 }
 
+.detail-info-table tr.detail-section-end th,
+.detail-info-table tr.detail-section-end td {
+  border-bottom: 2px solid var(--secondary);
+  padding-bottom: 11px;
+}
+
+.detail-info-table tr.detail-section-end + tr th,
+.detail-info-table tr.detail-section-end + tr td {
+  padding-top: 11px;
+}
+
 .detail-row-good td,
 .detail-row-good .detail-editable-btn { color: #4ade80; }
 .detail-row-warn td,

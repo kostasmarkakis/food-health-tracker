@@ -57,7 +57,7 @@ const ALL_COLUMN_DEFS = [
   ...ENERGY_COLUMNS
 ];
 
-const READONLY_DETAIL_KEYS = new Set(["healthScore", "monthlyGrams", "impact"]);
+const READONLY_DETAIL_KEYS = new Set(["ratio", "healthScore", "monthlyGrams", "impact"]);
 const NUTRIENT_OR_ENERGY_KEYS = new Set([
   ...NUTRIENT_COLUMNS.map((c) => c.key),
   ...ENERGY_COLUMNS.map((c) => c.key)
@@ -569,16 +569,105 @@ document.getElementById("settingsToggleBtn")?.addEventListener("click", () => {
   document.getElementById("settingsPanel")?.classList.toggle("hidden");
 });
 
-document.getElementById("saveSettingsBtn")?.addEventListener("click", () => {
+async function migratePhotosToNewDriveFolder(oldFolderSetting, newFolderSetting) {
+  if (!accessToken) return { moved: 0, skipped: 0 };
+  const newFolderId = await resolveDriveFolderId(newFolderSetting);
+  if (!newFolderId) return { moved: 0, skipped: 0 };
+
+  const oldFolderId = oldFolderSetting ? await resolveDriveFolderId(oldFolderSetting) : null;
+  if (oldFolderId && oldFolderId === newFolderId) return { moved: 0, skipped: 0 };
+
+  // Collect all known Drive file IDs from local productPhotos + Drive search in oldFolder (or matching food slugs in root)
+  const fileIdsToMove = new Set();
+  Object.values(productPhotos).forEach((url) => {
+    const id = extractDriveFileIdFromUrl(url);
+    if (id && !hiddenDrivePhotoIds.has(id)) fileIdsToMove.add(id);
+  });
+
+  if (oldFolderId) {
+    const q = encodeURIComponent(`'${oldFolderId}' in parents and mimeType contains 'image/' and trashed = false`);
+    const res = await fetch(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id)&pageSize=100`, {
+      headers: { Authorization: `Bearer ${accessToken}` }
+    }).catch(() => null);
+    if (res && res.ok) {
+      const data = await res.json();
+      (data.files || []).forEach((f) => {
+        if (f.id && !hiddenDrivePhotoIds.has(f.id)) fileIdsToMove.add(f.id);
+      });
+    }
+  } else if (foods.length > 0) {
+    // Also look in root for images matching tracked food slugs when moving from unset/root folder
+    const q = encodeURIComponent(`'root' in parents and mimeType contains 'image/' and trashed = false`);
+    const res = await fetch(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)&pageSize=100`, {
+      headers: { Authorization: `Bearer ${accessToken}` }
+    }).catch(() => null);
+    if (res && res.ok) {
+      const data = await res.json();
+      const slugs = foods.map((f) => slugifyFoodName(f.name)).filter(Boolean);
+      (data.files || []).forEach((f) => {
+        if (!f.id || hiddenDrivePhotoIds.has(f.id)) return;
+        const fname = normKey(f.name || "");
+        if (slugs.some((s) => fname.startsWith(s + "-") || fname.includes(s))) {
+          fileIdsToMove.add(f.id);
+        }
+      });
+    }
+  }
+
+  let moved = 0;
+  let skipped = 0;
+  for (const fileId of fileIdsToMove) {
+    try {
+      const metaRes = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=id,parents`, {
+        headers: { Authorization: `Bearer ${accessToken}` }
+      });
+      if (!metaRes.ok) {
+        skipped++;
+        continue;
+      }
+      const meta = await metaRes.json();
+      const currentParents = Array.isArray(meta.parents) ? meta.parents : [];
+      if (currentParents.includes(newFolderId)) continue;
+
+      const removeParents = currentParents.join(",");
+      const patchUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?addParents=${encodeURIComponent(newFolderId)}${removeParents ? `&removeParents=${encodeURIComponent(removeParents)}` : ""}&fields=id`;
+      const patchRes = await fetch(patchUrl, {
+        method: "PATCH",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({})
+      });
+      if (patchRes.ok) moved++;
+      else skipped++;
+    } catch (_) {
+      skipped++;
+    }
+  }
+  return { moved, skipped };
+}
+
+document.getElementById("saveSettingsBtn")?.addEventListener("click", async () => {
+  const prevDriveFolder = (localStorage.getItem("fht_drive_folder") || "").trim();
+  const nextDriveFolder = (document.getElementById("driveFolderInput")?.value || "").trim();
+
   localStorage.setItem("fht_client_id", (document.getElementById("clientIdInput")?.value || "").trim());
   localStorage.setItem("fht_sheet_id", (document.getElementById("sheetIdInput")?.value || "").trim());
   localStorage.setItem("fht_sheet_name", (document.getElementById("sheetNameInput")?.value || "").trim() || "Overall");
-  localStorage.setItem("fht_drive_folder", (document.getElementById("driveFolderInput")?.value || "").trim());
+  localStorage.setItem("fht_drive_folder", nextDriveFolder);
   resolvedDriveFolderCache = { key: "", id: null };
   Object.keys(driveGalleryCache).forEach((k) => delete driveGalleryCache[k]);
   document.getElementById("settingsPanel")?.classList.add("hidden");
 
   if (accessToken) {
+    if (prevDriveFolder !== nextDriveFolder && nextDriveFolder) {
+      setStatus("Moving Drive photos to new folder...");
+      const { moved } = await migratePhotosToNewDriveFolder(prevDriveFolder, nextDriveFolder);
+      resolvedDriveFolderCache = { key: "", id: null };
+      Object.keys(driveGalleryCache).forEach((k) => delete driveGalleryCache[k]);
+      setStatus(moved > 0 ? `Moved ${moved} photo(s) to "${nextDriveFolder}"` : `Folder updated to "${nextDriveFolder}"`);
+    }
     fetchSheetData();
   } else {
     initGoogleAuth();
@@ -2644,7 +2733,7 @@ async function renderDetailPanel() {
       galleryEl.innerHTML = `
         <div class="detail-carousel-stage">
           ${hasMultiple ? `<button type="button" id="prevPhotoBtn" class="detail-nav-btn detail-nav-prev" title="Previous photo">‹</button>` : ""}
-          <img src="${escapeHtml(activePhoto.url)}" alt="${escapeHtml(activePhoto.name)}" class="detail-photo-main" title="Double-click to enlarge" />
+          <img src="${escapeHtml(activePhoto.url)}" alt="${escapeHtml(activePhoto.name)}" class="detail-photo-main" title="Click to enlarge" />
           ${hasMultiple ? `<button type="button" id="nextPhotoBtn" class="detail-nav-btn detail-nav-next" title="Next photo">›</button>` : ""}
         </div>
         <div class="detail-carousel-bar">
@@ -2664,7 +2753,7 @@ async function renderDetailPanel() {
         detailPhotoIndex = (detailPhotoIndex + 1) % photos.length;
         renderDetailPanel();
       });
-      galleryEl.querySelector(".detail-photo-main")?.addEventListener("dblclick", () => {
+      galleryEl.querySelector(".detail-photo-main")?.addEventListener("click", () => {
         openPhotoLightbox(detailPhotoIndex);
       });
       galleryEl.querySelectorAll(".detail-mini-thumb-btn").forEach((btn) => {
@@ -2687,18 +2776,18 @@ async function renderDetailPanel() {
     { key: "qtyLabel", label: "Base Unit Label", val: food.qtyLabel || "—", rowClass: "" },
     { key: "grams", label: "Base Quantity (g)", val: formatMetricVal(food.grams), rowClass: "" },
     { key: "ratio", label: "Monthly Ratio (x)", val: `${formatMetricVal(getEffectiveMonthlyRatio(food))}x`, rowClass: "" },
-    { key: "monthlyGrams", label: "Monthly Quantity (g)", val: formatMetricVal(getEffectiveMonthlyGrams(food)), rowClass: "" },
+    { key: "monthlyGrams", label: "Monthly Quantity (g)", val: formatMetricVal(getEffectiveMonthlyGrams(food)), rowClass: "detail-section-end" },
     { key: "nutri", label: "Nutri-Score", val: food.nutri, rowClass: "" },
     { key: "yuka", label: "Yuka Score", val: food.yuka, rowClass: "" },
     { key: "off", label: "Open Food Facts", val: food.off, rowClass: "" },
     { key: "epi", label: "Epi Score", val: food.epi, rowClass: "" },
     { key: "healthScore", label: "Health Score", val: Number(food.healthScore).toFixed(1), rowClass: getDetailMetricTone("healthScore", "core", food.healthScore) },
-    { key: "impact", label: "Dietary Impact", val: Number(food.impact).toFixed(1), rowClass: getDetailMetricTone("impact", "core", food.impact) },
-    ...NUTRIENT_COLUMNS.map((c) => ({
+    { key: "impact", label: "Dietary Impact", val: Number(food.impact).toFixed(1), rowClass: `${getDetailMetricTone("impact", "core", food.impact)} detail-section-end`.trim() },
+    ...NUTRIENT_COLUMNS.map((c, idx) => ({
       key: c.key,
       label: c.label,
       val: formatMetricVal(lookup[c.key]),
-      rowClass: getDetailMetricTone(c.key, "nutrient", lookup[c.key])
+      rowClass: `${getDetailMetricTone(c.key, "nutrient", lookup[c.key])}${idx === NUTRIENT_COLUMNS.length - 1 ? " detail-section-end" : ""}`.trim()
     })),
     ...ENERGY_COLUMNS.map((c) => ({
       key: c.key,
@@ -3311,7 +3400,7 @@ document.getElementById("addFoodForm")?.addEventListener("submit", async (e) => 
     epi,
     healthScore: computeHealthScore(nutri, yuka, off, epi),
     grams: parseFloat(document.getElementById("fGrams").value) || 0,
-    ratio: parseFloat(document.getElementById("fRatio")?.value) || 1
+    ratio: 0
   };
   await appendFoodRow(item);
   e.target.reset();
