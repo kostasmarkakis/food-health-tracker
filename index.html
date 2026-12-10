@@ -78,6 +78,10 @@
         <strong id="servingsPerDay" class="kpi-value">—</strong>
       </div>
       <div class="card kpi">
+        <span class="kpi-label">Monthly Cost</span>
+        <strong id="monthlyCost" class="kpi-value">€0.00</strong>
+      </div>
+      <div class="card kpi">
         <span class="kpi-label">Tracked Foods</span>
         <strong id="totalItems" class="kpi-value">0</strong>
       </div>
@@ -251,6 +255,7 @@
             <label class="col-toggle"><input type="checkbox" data-col="epi" checked /> Epi Score</label>
             <label class="col-toggle"><input type="checkbox" data-col="healthScore" checked /> Health Score</label>
             <label class="col-toggle"><input type="checkbox" data-col="impact" checked /> Dietary Impact</label>
+            <label class="col-toggle"><input type="checkbox" data-col="price" /> Price (€)</label>
           </div>
           <div class="column-group-toggles">
             <button type="button" id="toggleQuantitiesGroupBtn" class="col-toggle-btn" data-col="quantities" aria-pressed="false">
@@ -335,7 +340,7 @@
             <input type="text" id="fName" required placeholder="e.g., Greek Yogurt 2%" />
           </label>
 
-          <div class="grid-2">
+          <div class="grid-3">
             <label>
               Quantity (Display Label)
               <input type="text" id="fQtyLabel" placeholder="e.g., 150g or 1 cup" />
@@ -343,6 +348,10 @@
             <label>
               Quantity (grams)
               <input type="number" id="fGrams" min="0" step="any" value="100" />
+            </label>
+            <label>
+              Price (€ for base qty)
+              <input type="number" id="fPrice" min="0" step="any" value="0" placeholder="e.g., 1.80" />
             </label>
           </div>
 

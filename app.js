@@ -20,6 +20,7 @@ const CORE_COLUMNS = [
 const QUANTITY_COLUMNS = [
   { key: "qtyLabel", label: "Base Unit" },
   { key: "grams", label: "Base Qty (g)" },
+  { key: "price", label: "Price (€)" },
   { key: "ratio", label: "Monthly Ratio" },
   { key: "monthlyGrams", label: "Monthly Qty (g)" }
 ];
@@ -520,6 +521,7 @@ function getFieldLabel(field) {
   if (field === "name") return "Product Name";
   if (field === "qtyLabel") return "Quantity Label";
   if (field === "grams") return "Quantity (grams)";
+  if (field === "price") return "Price (€)";
   if (field === "ratio") return "Monthly Ratio";
   if (field === "monthlyGrams") return "Monthly Quantity (g)";
   if (field === "nutri") return "Nutri-Score";
@@ -773,6 +775,25 @@ function getEffectiveMonthlyGrams(food) {
   if (direct !== null && direct >= 0) return direct;
   const r = parseNum(food?.ratio) ?? 0;
   return g * r;
+}
+
+function formatEuroVal(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return "€0.00";
+  return `€${n.toFixed(2)}`;
+}
+
+function getFoodMonthlyCost(food) {
+  const price = parseNum(food?.price) ?? 0;
+  const baseGrams = parseNum(food?.grams) ?? 0;
+  const mGrams = getEffectiveMonthlyGrams(food);
+  if (price <= 0 || baseGrams <= 0 || mGrams <= 0) return 0;
+  return price * (mGrams / baseGrams);
+}
+
+function computeTotalMonthlyCost(foodList = foods) {
+  if (!Array.isArray(foodList)) return 0;
+  return foodList.reduce((sum, f) => sum + getFoodMonthlyCost(f), 0);
 }
 
 function recalculateMonthlyMetricsForAllFoods() {
@@ -2016,6 +2037,7 @@ async function fetchSheetData() {
     name: headers.findIndex((h) => h === "product name" || h.includes("product") || h === "food"),
     qtyLabel: headers.findIndex((h) => h === "quantity"),
     grams: headers.findIndex((h) => h.includes("quantity (grams)") || h.includes("grams")),
+    price: headers.findIndex((h) => h === "price" || h.includes("price") || h.includes("euro") || h.includes("€")),
     ratio: headers.findIndex((h) => h === "monthly ratio" || h === "ratio" || h.includes("frequency") || h.includes("freq")),
     monthlyQty: headers.findIndex((h) => h === "monthly quantity" || h.includes("monthly quantity") || h === "weekly quantity" || h.includes("weekly quantity")),
     nutri: headers.findIndex((h) => h === "nutri" || h.includes("nutri")),
@@ -2048,6 +2070,7 @@ async function fetchSheetData() {
       const planRatio = getMealPlanMonthlyRatioSum(name);
       const ratio = planRatio !== null ? planRatio : sheetRatio;
       const monthlyGrams = resolveMonthlyGramsFromRow(row, headerMap, grams, ratio, name);
+      const price = headerMap.price >= 0 ? (parseNum(row[headerMap.price]) ?? 0) : 0;
       const sheetImpact = headerMap.impact >= 0 ? parseNum(row[headerMap.impact]) : null;
       const impact = planRatio !== null ? computeDietaryImpact(healthScore, monthlyGrams) : (sheetImpact !== null ? sheetImpact : computeDietaryImpact(healthScore, monthlyGrams));
 
@@ -2061,6 +2084,7 @@ async function fetchSheetData() {
         epi,
         healthScore,
         grams,
+        price,
         ratio,
         monthlyGrams,
         impact
@@ -2083,7 +2107,9 @@ async function appendFoodRow(item) {
   }
   const { sheetId, sheetName } = getSettings();
   const nextRow = foods.length + 2;
-  const row = new Array(11).fill("");
+  const priceColIdx = headerMap.price >= 0 ? headerMap.price : 11;
+  const rowLen = Math.max(11, priceColIdx + 1);
+  const row = new Array(rowLen).fill("");
 
   row[0] = item.name;
   row[1] = item.qtyLabel || `${item.grams}g`;
@@ -2096,8 +2122,10 @@ async function appendFoodRow(item) {
   row[8] = item.epi;
   row[9] = `=(IFS(TRIM(UPPER(F${nextRow}))="A",100,TRIM(UPPER(F${nextRow}))="B",75,TRIM(UPPER(F${nextRow}))="C",50,TRIM(UPPER(F${nextRow}))="D",25,TRIM(UPPER(F${nextRow}))="E",0)+G${nextRow}+H${nextRow}+I${nextRow})/4`;
   row[10] = `=(J${nextRow}-50)*(E${nextRow}/100)`;
+  row[priceColIdx] = item.price ?? 0;
 
-  const url = `https://sheets.googleapis.com/v4/spreadsheets/${sheetId}/values/${encodeURIComponent(sheetName)}!A${nextRow}:K${nextRow}?valueInputOption=USER_ENTERED`;
+  const endColLetter = colIndexToLetter(rowLen - 1);
+  const url = `https://sheets.googleapis.com/v4/spreadsheets/${sheetId}/values/${encodeURIComponent(sheetName)}!A${nextRow}:${endColLetter}${nextRow}?valueInputOption=USER_ENTERED`;
   const res = await fetch(url, {
     method: "PUT",
     headers: {
@@ -2247,6 +2275,7 @@ async function saveDetailFieldEdit(food, fieldKey, rawValue) {
       name: headerMap.name >= 0 ? headerMap.name : 0,
       qtyLabel: headerMap.qtyLabel >= 0 ? headerMap.qtyLabel : 1,
       grams: headerMap.grams >= 0 ? headerMap.grams : 2,
+      price: headerMap.price >= 0 ? headerMap.price : -1,
       ratio: headerMap.ratio >= 0 ? headerMap.ratio : 3,
       nutri: headerMap.nutri >= 0 ? headerMap.nutri : 5,
       yuka: headerMap.yuka >= 0 ? headerMap.yuka : 6,
@@ -2608,6 +2637,9 @@ function renderColumnCell(food, colKey) {
   if (colKey === "grams") {
     return `<td>${escapeHtml(formatMetricVal(food.grams ?? 0))}</td>`;
   }
+  if (colKey === "price") {
+    return `<td>${escapeHtml(formatEuroVal(food.price ?? 0))}</td>`;
+  }
   if (colKey === "ratio") {
     return `<td>${escapeHtml(formatMetricVal(getEffectiveMonthlyRatio(food)))}</td>`;
   }
@@ -2855,6 +2887,7 @@ function getDetailFieldRawValue(food, fieldKey) {
   if (fieldKey === "name") return food.name ?? "";
   if (fieldKey === "qtyLabel") return food.qtyLabel ?? "";
   if (fieldKey === "grams") return String(food.grams ?? 0);
+  if (fieldKey === "price") return String(food.price ?? 0);
   if (fieldKey === "ratio") return String(getEffectiveMonthlyRatio(food));
   if (fieldKey === "nutri") return food.nutri ?? "C";
   if (fieldKey === "yuka") return String(food.yuka ?? 0);
@@ -2992,6 +3025,7 @@ async function renderDetailPanel() {
     { key: "name", label: "Product Name", val: food.name, rowClass: "" },
     { key: "qtyLabel", label: "Base Unit Label", val: food.qtyLabel || "—", rowClass: "" },
     { key: "grams", label: "Base Quantity (g)", val: formatMetricVal(food.grams), rowClass: "" },
+    { key: "price", label: "Price (€ / base qty)", val: formatEuroVal(food.price ?? 0), rowClass: "" },
     { key: "ratio", label: "Monthly Ratio (x)", val: `${formatMetricVal(getEffectiveMonthlyRatio(food))}x`, rowClass: "" },
     { key: "monthlyGrams", label: "Monthly Quantity (g)", val: formatMetricVal(getEffectiveMonthlyGrams(food)), rowClass: "detail-section-end" },
     { key: "nutri", label: "Nutri-Score", val: food.nutri, rowClass: "" },
@@ -3353,6 +3387,13 @@ function renderApp() {
     indicators.servingsPerDay !== null ? indicators.servingsPerDay.toFixed(1) : "—",
     servingsTierClass(indicators.servingsPerDay)
   );
+  const totalMonthlyCost = computeTotalMonthlyCost(foods);
+  setKpiValue(
+    "monthlyCost",
+    totalMonthlyCost,
+    formatEuroVal(totalMonthlyCost),
+    null
+  );
   setKpiValue(
     "totalItems",
     foods.length,
@@ -3617,6 +3658,7 @@ document.getElementById("addFoodForm")?.addEventListener("submit", async (e) => 
     epi,
     healthScore: computeHealthScore(nutri, yuka, off, epi),
     grams: parseFloat(document.getElementById("fGrams").value) || 0,
+    price: parseFloat(document.getElementById("fPrice")?.value) || 0,
     ratio: 0
   };
   await appendFoodRow(item);
