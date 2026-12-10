@@ -1302,10 +1302,10 @@ function syncUpdatedRecipeAcrossMealPlan(recipe, previousName = "") {
   const matchingEntries = mealEntries.filter(isRecipeEntry);
   if (!matchingEntries.length) return false;
 
-  // Group scheduled meal instances by slot + batch/name
   const batchGroups = new Map();
   for (const entry of matchingEntries) {
-    const gKey = entry.recipeBatchId || `${entry.recipeName || recipe.name}::${entry.week}::${entry.day}::${entry.period}`;
+    const cleanEntryName = entry.recipeName || recipe.name;
+    const gKey = entry.recipeBatchId || `${normKey(cleanEntryName)}::${entry.week}::${entry.day}::${entry.period}`;
     if (!batchGroups.has(gKey)) {
       batchGroups.set(gKey, {
         week: entry.week,
@@ -1323,15 +1323,17 @@ function syncUpdatedRecipeAcrossMealPlan(recipe, previousName = "") {
   let idxCounter = 0;
   for (const grp of batchGroups.values()) {
     recipe.ingredients.forEach((ing, i) => {
+      const cleanIngName = String(ing.foodName || "").trim();
+      if (!cleanIngName) return;
       const scaledUnits = Math.max(0.05, (Number(ing.units) || 1) * grp.mult);
       mealEntries.push({
         id: i === 0 && grp.baseId ? grp.baseId : `mp-${Date.now()}-${idxCounter++}-${i}-${Math.random().toString(36).slice(2, 6)}`,
         week: grp.week,
         day: grp.day,
         period: grp.period,
-        foodName: ing.foodName,
+        foodName: cleanIngName,
         units: scaledUnits,
-        qtyLabel: formatMealQuantityText(ing.foodName, scaledUnits),
+        qtyLabel: formatMealQuantityText(cleanIngName, scaledUnits),
         recipeId: recipe.id,
         recipeName: recipe.name,
         recipeBatchId: grp.recipeBatchId,
