@@ -1109,6 +1109,8 @@ function resetRecipeForm() {
   renderDraftIngredientsList();
 }
 
+const expandedRecipeIds = new Set();
+
 function renderSavedRecipesUI() {
   setText("savedRecipesCount", String(savedRecipes.length));
   renderDraftIngredientsList();
@@ -1121,11 +1123,19 @@ function renderSavedRecipesUI() {
     return;
   }
 
-  listEl.innerHTML = savedRecipes.map((r) => {
-    const ingHtml = r.ingredients.map((ing) => {
-      const qtyText = formatMealQuantityText(ing.foodName, ing.units);
-      return `<li><strong>${escapeHtml(ing.foodName)}</strong> — ${escapeHtml(qtyText)} (${formatMetricVal(ing.units)}×)</li>`;
-    }).join("");
+  const sortedSavedRecipes = [...savedRecipes].sort((a, b) =>
+    String(a.name || "").localeCompare(String(b.name || ""), undefined, { sensitivity: "base" })
+  );
+
+  listEl.innerHTML = sortedSavedRecipes.map((r) => {
+    const isExpanded = expandedRecipeIds.has(r.id);
+    const ingCount = r.ingredients.length;
+    const ingHtml = isExpanded
+      ? `<ul class="saved-recipe-ing-list">${r.ingredients.map((ing) => {
+          const qtyText = formatMealQuantityText(ing.foodName, ing.units);
+          return `<li><strong>${escapeHtml(ing.foodName)}</strong> — ${escapeHtml(qtyText)} (${formatMetricVal(ing.units)}×)</li>`;
+        }).join("")}</ul>`
+      : "";
 
     return `
       <div class="saved-recipe-card" data-recipe-id="${escapeHtml(r.id)}">
@@ -1134,8 +1144,11 @@ function renderSavedRecipesUI() {
             <div class="saved-recipe-title">${escapeHtml(r.name)}</div>
             ${r.notes ? `<div class="saved-recipe-notes">${escapeHtml(r.notes)}</div>` : ""}
           </div>
+          <button type="button" class="btn btn-sm btn-ghost toggle-recipe-ing-btn" data-recipe-id="${escapeHtml(r.id)}" aria-expanded="${isExpanded}" title="${isExpanded ? "Hide ingredients" : "Show ingredients"}">
+            ${isExpanded ? "▾" : "▸"} ${ingCount}
+          </button>
         </div>
-        <ul class="saved-recipe-ing-list">${ingHtml}</ul>
+        ${ingHtml}
         <div class="saved-recipe-actions">
           <button type="button" class="btn btn-sm btn-ghost edit-recipe-btn" data-recipe-id="${escapeHtml(r.id)}">Edit</button>
           <button type="button" class="btn btn-sm btn-ghost delete-recipe-btn" data-recipe-id="${escapeHtml(r.id)}">Delete</button>
@@ -1143,6 +1156,19 @@ function renderSavedRecipesUI() {
       </div>
     `;
   }).join("");
+
+  listEl.querySelectorAll(".toggle-recipe-ing-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.recipeId;
+      if (!id) return;
+      if (expandedRecipeIds.has(id)) {
+        expandedRecipeIds.delete(id);
+      } else {
+        expandedRecipeIds.add(id);
+      }
+      renderSavedRecipesUI();
+    });
+  });
 
   listEl.querySelectorAll(".edit-recipe-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -1162,6 +1188,7 @@ function renderSavedRecipesUI() {
   listEl.querySelectorAll(".delete-recipe-btn").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const id = btn.dataset.recipeId;
+      expandedRecipeIds.delete(id);
       savedRecipes = savedRecipes.filter((r) => r.id !== id);
       if (document.getElementById("recipeEditId")?.value === id) {
         resetRecipeForm();
