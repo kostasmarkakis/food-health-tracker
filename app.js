@@ -1195,18 +1195,13 @@ function renderMealPlan() {
     return `<option value="${escapeHtml(f.name)}">${escapeHtml(f.name + qBadge)}</option>`;
   }).join("");
 
-  const combinedOptionsHtml = (recipeOptionsHtml || foodOptionsHtml)
-    ? `${recipeOptionsHtml ? `<optgroup label="Saved Meals">${recipeOptionsHtml}</optgroup>` : ""}${foodOptionsHtml ? `<optgroup label="Foods">${foodOptionsHtml}</optgroup>` : ""}`
-    : `<option value="">No foods or meals yet</option>`;
+  const placeholderOptionHtml = (recipeOptionsHtml || foodOptionsHtml)
+    ? `<option value="" selected>Select food or meal...</option>`
+    : `<option value="" selected>No foods or meals yet</option>`;
 
-  const defaultSelectVal = savedRecipes[0] ? `meal:${savedRecipes[0].id}` : (foods[0]?.name || "");
-  const getSelectionPreview = (selVal, unitsVal) => {
-    const rec = findRecipeByValue(selVal);
-    if (rec) return formatRecipeQuantitySummary(rec, unitsVal || 1);
-    if (selVal) return formatMealQuantityText(selVal, unitsVal || 1);
-    return "—";
-  };
-  const defaultPreview = getSelectionPreview(defaultSelectVal, 1);
+  const combinedOptionsHtml = (recipeOptionsHtml || foodOptionsHtml)
+    ? `${placeholderOptionHtml}${recipeOptionsHtml ? `<optgroup label="Saved Meals">${recipeOptionsHtml}</optgroup>` : ""}${foodOptionsHtml ? `<optgroup label="Foods">${foodOptionsHtml}</optgroup>` : ""}`
+    : placeholderOptionHtml;
 
   boardEl.innerHTML = visibleWeeks.map((weekNum) => {
     const weekEntries = mealEntries.filter((e) => e.week === weekNum);
@@ -1307,7 +1302,6 @@ function renderMealPlan() {
           <div class="meal-period-box">
             <div class="meal-period-head">
               <span class="meal-period-label">${escapeHtml(periodName)}</span>
-              <span class="meal-qty-preview" data-qty-preview>${escapeHtml(defaultPreview)}</span>
             </div>
             ${chipsHtml ? `<div class="meal-entries-list">${chipsHtml}</div>` : ""}
             <div class="meal-add-row" data-week="${weekNum}" data-day="${escapeHtml(dayName)}" data-period="${escapeHtml(periodName)}">
@@ -1357,22 +1351,6 @@ function renderMealPlan() {
       </section>
     `;
   }).join("");
-
-  // Live preview of quantity label or ingredient breakdown as selection or units changes
-  boardEl.querySelectorAll(".meal-add-row").forEach((row) => {
-    const sel = row.querySelector(".meal-food-select");
-    const inp = row.querySelector(".meal-units-input");
-    const box = row.closest(".meal-period-box");
-    const prevEl = box?.querySelector("[data-qty-preview]");
-    const syncPreview = () => {
-      if (prevEl && sel) {
-        prevEl.textContent = getSelectionPreview(sel.value, inp?.value || 1);
-      }
-    };
-    sel?.addEventListener("change", syncPreview);
-    inp?.addEventListener("input", syncPreview);
-    syncPreview();
-  });
 
   // Add single food or saved meal from the unified dropdown
   boardEl.querySelectorAll(".meal-add-btn").forEach((btn) => {
