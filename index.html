@@ -467,6 +467,7 @@
         </div>
         <div class="row-actions">
           <button type="button" id="reloadMealPlanBtn" class="btn btn-ghost">↻ Reload Plan</button>
+          <button type="button" id="mealBackupModalBtn" class="btn btn-ghost">JSON Backup / Restore</button>
           <button type="button" id="clearMonthPlanBtn" class="btn btn-ghost">Clear 4 Weeks</button>
         </div>
       </div>
@@ -550,6 +551,50 @@
       <div class="photo-lightbox-footer">
         <span id="photoLightboxCaption" class="detail-photo-caption"></span>
         <span id="photoLightboxCounter" class="detail-photo-counter"></span>
+      </div>
+    </div>
+  </div>
+
+
+  <div id="clearPlanConfirmModal" class="photo-lightbox-backdrop hidden" role="dialog" aria-modal="true" aria-label="Confirm clearing 4-week meal plan">
+    <div class="plan-modal-dialog">
+      <div class="plan-modal-header">
+        <h3>Clear 4-Week Meal Plan?</h3>
+        <button type="button" id="closeClearPlanModalBtn" class="photo-lightbox-close" title="Close" aria-label="Close">×</button>
+      </div>
+      <p id="clearPlanSummaryText" class="hint" style="margin:0 0 12px;"></p>
+      <p class="hint" style="margin:0 0 14px;">An automatic snapshot backup is saved in this browser whenever you clear, and you can also download a JSON backup file before clearing.</p>
+      <div class="plan-modal-actions">
+        <button type="button" id="downloadBackupBeforeClearBtn" class="btn btn-secondary">Download JSON Backup</button>
+        <button type="button" id="cancelClearPlanBtn" class="btn btn-ghost">Cancel</button>
+        <button type="button" id="confirmClearPlanBtn" class="btn btn-danger">Yes, Clear All</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="mealBackupModal" class="photo-lightbox-backdrop hidden" role="dialog" aria-modal="true" aria-label="Meal plan JSON backup and restore">
+    <div class="plan-modal-dialog">
+      <div class="plan-modal-header">
+        <h3>Meal Plan JSON Backup &amp; Restore</h3>
+        <button type="button" id="closeMealBackupModalBtn" class="photo-lightbox-close" title="Close" aria-label="Close">×</button>
+      </div>
+
+      <div class="plan-modal-section">
+        <h4>Export Current Plan</h4>
+        <p class="hint" style="margin:0 0 8px;">Download all 4 weeks of meal entries (and saved meals) as a JSON file.</p>
+        <button type="button" id="exportMealPlanJsonBtn" class="btn btn-primary btn-sm">Download JSON Backup</button>
+      </div>
+
+      <div class="plan-modal-section">
+        <h4>Restore from JSON File</h4>
+        <p class="hint" style="margin:0 0 8px;">Select a previously exported <code>.json</code> meal plan backup to restore it.</p>
+        <input type="file" id="importMealPlanJsonInput" accept="application/json,.json" />
+        <p id="mealBackupStatusMsg" class="hint" style="margin:6px 0 0;"></p>
+      </div>
+
+      <div class="plan-modal-section">
+        <h4>Recent Browser Snapshots</h4>
+        <div id="mealSnapshotsList" class="meal-snapshots-list"></div>
       </div>
     </div>
   </div>

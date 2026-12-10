@@ -1757,15 +1757,205 @@ document.getElementById("reloadMealPlanBtn")?.addEventListener("click", () => {
   }
 });
 
-document.getElementById("clearMonthPlanBtn")?.addEventListener("click", async () => {
+const MEAL_BACKUPS_STORAGE_KEY = "fht_meal_plan_backups_v1";
+
+function buildMealPlanBackupPayload(reason = "manual") {
+  return {
+    app: "Food Health Tracker",
+    version: 1,
+    reason,
+    exportedAt: new Date().toISOString(),
+    entriesCount: mealEntries.length,
+    mealEntries: mealEntries.map((e) => ({
+      id: e.id,
+      week: e.week,
+      day: e.day,
+      period: e.period,
+      foodName: e.foodName,
+      units: e.units,
+      mealName: e.mealName || ""
+    })),
+    savedRecipes: savedRecipes.map((r) => ({
+      id: r.id,
+      name: r.name,
+      notes: r.notes || "",
+      ingredients: Array.isArray(r.ingredients)
+        ? r.ingredients.map((i) => ({ foodName: i.foodName, units: i.units }))
+        : []
+    }))
+  };
+}
+
+function loadMealSnapshots() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(MEAL_BACKUPS_STORAGE_KEY));
+    return Array.isArray(raw) ? raw : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+function saveMealSnapshot(reason = "auto-before-clear") {
+  if (!mealEntries.length) return null;
+  const payload = buildMealPlanBackupPayload(reason);
+  const snapshots = loadMealSnapshots();
+  snapshots.unshift(payload);
+  const trimmed = snapshots.slice(0, 10);
+  try {
+    localStorage.setItem(MEAL_BACKUPS_STORAGE_KEY, JSON.stringify(trimmed));
+  } catch (_) {}
+  return payload;
+}
+
+function downloadMealPlanJson(reason = "backup") {
+  const payload = buildMealPlanBackupPayload(reason);
+  const jsonStr = JSON.stringify(payload, null, 2);
+  const blob = new Blob([jsonStr], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `meal-plan-backup-${stamp}.json`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function applyRestoredMealPlanPayload(payload, statusTargetId = "mealBackupStatusMsg") {
+  if (!payload || !Array.isArray(payload.mealEntries)) {
+    setText(statusTargetId, "Invalid backup file: missing mealEntries array.");
+    return;
+  }
+
+  const normalizedEntries = payload.mealEntries
+    .filter((e) => e && e.foodName && MEAL_WEEKS.includes(Number(e.week)) && MEAL_DAYS.includes(String(e.day)) && MEAL_PERIODS.includes(String(e.period)))
+    .map((e, idx) => ({
+      id: String(e.id || `restored-${Date.now()}-${idx}`),
+      week: Number(e.week),
+      day: String(e.day),
+      period: String(e.period),
+      foodName: String(e.foodName),
+      units: Math.max(0.05, Number(e.units) || 1),
+      mealName: String(e.mealName || "")
+    }));
+
+  mealEntries = normalizedEntries;
+  if (Array.isArray(payload.savedRecipes)) {
+    savedRecipes = payload.savedRecipes.map((r, rIdx) => ({
+      id: String(r.id || `recipe-${Date.now()}-${rIdx}`),
+      name: String(r.name || "Untitled Meal"),
+      notes: String(r.notes || ""),
+      ingredients: Array.isArray(r.ingredients)
+        ? r.ingredients.filter((i) => i && i.foodName).map((i) => ({
+            foodName: String(i.foodName),
+            units: Math.max(0.05, Number(i.units) || 1)
+          }))
+        : []
+    }));
+    saveRecipesToStorage();
+  }
+
+  editingMealEntryId = null;
+  movingMealEntryId = null;
+  recalculateMonthlyMetricsForAllFoods();
+  renderApp();
+  setText(statusTargetId, `Restored ${mealEntries.length} meal entry/entries.`);
+  await persistMealPlanToSheet();
+}
+
+function renderMealSnapshotsUI() {
+  const container = document.getElementById("mealSnapshotsList");
+  if (!container) return;
+  const snapshots = loadMealSnapshots();
+  if (!snapshots.length) {
+    container.innerHTML = `<p class="hint" style="margin:0;">No browser snapshots saved yet.</p>`;
+    return;
+  }
+
+  container.innerHTML = snapshots.map((snap, idx) => {
+    const dt = snap.exportedAt ? new Date(snap.exportedAt).toLocaleString() : "Saved snapshot";
+    const count = Array.isArray(snap.mealEntries) ? snap.mealEntries.length : (snap.entriesCount || 0);
+    const reasonLabel = snap.reason === "auto-before-clear" ? "Auto-saved before clear" : "Snapshot";
+    return `
+      <div class="meal-snapshot-item">
+        <div class="meal-snapshot-meta">
+          <span class="meal-snapshot-date">${escapeHtml(dt)}</span>
+          <span class="meal-snapshot-sub">${escapeHtml(reasonLabel)} · ${count} entry/entries</span>
+        </div>
+        <button type="button" class="btn btn-sm btn-secondary restore-snapshot-btn" data-snap-idx="${idx}">Restore</button>
+      </div>
+    `;
+  }).join("");
+
+  container.querySelectorAll(".restore-snapshot-btn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const idx = Number(btn.dataset.snapIdx);
+      const list = loadMealSnapshots();
+      if (!list[idx]) return;
+      await applyRestoredMealPlanPayload(list[idx]);
+      renderMealSnapshotsUI();
+    });
+  });
+}
+
+document.getElementById("clearMonthPlanBtn")?.addEventListener("click", () => {
   if (!mealEntries.length) return;
-  if (!confirm("Clear all meals across all 4 weeks?")) return;
+  saveMealSnapshot("auto-before-clear");
+  setText("clearPlanSummaryText", `This will remove ${mealEntries.length} scheduled meal entry/entries across Weeks 1–4. A browser snapshot was saved automatically.`);
+  document.getElementById("clearPlanConfirmModal")?.classList.remove("hidden");
+});
+
+document.getElementById("downloadBackupBeforeClearBtn")?.addEventListener("click", () => {
+  downloadMealPlanJson("before-clear");
+});
+
+document.getElementById("cancelClearPlanBtn")?.addEventListener("click", () => {
+  document.getElementById("clearPlanConfirmModal")?.classList.add("hidden");
+});
+
+document.getElementById("closeClearPlanModalBtn")?.addEventListener("click", () => {
+  document.getElementById("clearPlanConfirmModal")?.classList.add("hidden");
+});
+
+document.getElementById("confirmClearPlanBtn")?.addEventListener("click", async () => {
+  document.getElementById("clearPlanConfirmModal")?.classList.add("hidden");
   mealEntries = [];
   editingMealEntryId = null;
   movingMealEntryId = null;
   recalculateMonthlyMetricsForAllFoods();
   renderApp();
   await persistMealPlanToSheet();
+});
+
+document.getElementById("mealBackupModalBtn")?.addEventListener("click", () => {
+  setText("mealBackupStatusMsg", "");
+  renderMealSnapshotsUI();
+  document.getElementById("mealBackupModal")?.classList.remove("hidden");
+});
+
+document.getElementById("closeMealBackupModalBtn")?.addEventListener("click", () => {
+  document.getElementById("mealBackupModal")?.classList.add("hidden");
+});
+
+document.getElementById("exportMealPlanJsonBtn")?.addEventListener("click", () => {
+  downloadMealPlanJson("manual-export");
+  setText("mealBackupStatusMsg", "JSON backup downloaded.");
+});
+
+document.getElementById("importMealPlanJsonInput")?.addEventListener("change", async (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  try {
+    const text = await file.text();
+    const parsed = JSON.parse(text);
+    await applyRestoredMealPlanPayload(parsed);
+    renderMealSnapshotsUI();
+  } catch (err) {
+    setText("mealBackupStatusMsg", `Could not load JSON file: ${err?.message || "Invalid JSON"}`);
+  } finally {
+    e.target.value = "";
+  }
 });
 
 document.querySelectorAll("[data-jump-week]").forEach((btn) => {
