@@ -87,27 +87,43 @@
       </div>
     </div>
 
-    <section id="coverageRatioPanel" class="card breakdown-panel hidden" aria-label="Nutrient Coverage Ratio">
-      <div class="card-header">
-        <div>
-          <h2>Coverage Ratio Breakdown (Nutrients)</h2>
-          <p class="hint" style="margin-bottom:0;">4-week monthly intake vs. monthly target (Monthly Total ÷ 4-Week Target)</p>
-        </div>
-        <button type="button" class="btn btn-ghost breakdown-close-btn" data-close-panel="coverageRatioPanel">✕</button>
-      </div>
-      <div id="coverageRatioList" class="breakdown-grid"></div>
-    </section>
+    <div id="dashboardBreakdownLayout" class="dashboard-breakdown-layout hidden">
+      <div class="dashboard-breakdown-left">
+        <section id="coverageRatioPanel" class="card breakdown-panel hidden" aria-label="Nutrient Coverage Ratio">
+          <div class="card-header">
+            <div>
+              <h2>Coverage Ratio Breakdown (Nutrients)</h2>
+              <p class="hint" style="margin-bottom:0;">Click any nutrient to see its monthly contributor pie &amp; top 10 foods</p>
+            </div>
+            <button type="button" class="btn btn-ghost breakdown-close-btn" data-panel="coverage" data-close-panel="coverageRatioPanel">✕</button>
+          </div>
+          <div id="coverageRatioList" class="breakdown-grid"></div>
+        </section>
 
-    <section id="guardrailAdherencePanel" class="card breakdown-panel hidden" aria-label="Energy Breakdown">
-      <div class="card-header">
-        <div>
-          <h2>Energy Breakdown</h2>
-          <p class="hint" style="margin-bottom:0;">Adherence score (0–100) &amp; 4-week monthly intake vs. monthly limit</p>
-        </div>
-        <button type="button" class="btn btn-ghost breakdown-close-btn" data-close-panel="guardrailAdherencePanel">✕</button>
+        <section id="guardrailAdherencePanel" class="card breakdown-panel hidden" aria-label="Energy Breakdown">
+          <div class="card-header">
+            <div>
+              <h2>Energy Breakdown</h2>
+              <p class="hint" style="margin-bottom:0;">Click any metric (e.g. Sodium / Salt) to see its monthly contributor pie &amp; top 10 foods</p>
+            </div>
+            <button type="button" class="btn btn-ghost breakdown-close-btn" data-panel="guardrail" data-close-panel="guardrailAdherencePanel">✕</button>
+          </div>
+          <div id="guardrailAdherenceList" class="breakdown-grid"></div>
+        </section>
       </div>
-      <div id="guardrailAdherenceList" class="breakdown-grid"></div>
-    </section>
+
+      <aside id="contributorBreakdownCard" class="card contributor-panel hidden" aria-label="Top Monthly Contributors">
+        <div class="card-header">
+          <div>
+            <h2 id="contributorPanelTitle">Monthly Contributors</h2>
+            <p id="contributorPanelSub" class="hint" style="margin-bottom:0;"></p>
+          </div>
+          <button type="button" id="closeContributorPanelBtn" class="btn btn-ghost" title="Close contributor chart">✕</button>
+        </div>
+        <div id="contributorPieWrap" class="contributor-pie-wrap"></div>
+        <div id="contributorTopList" class="contributor-top-list"></div>
+      </aside>
+    </div>
 
     <div class="card">
       <div class="card-header">

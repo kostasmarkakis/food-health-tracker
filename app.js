@@ -2787,7 +2787,247 @@ function setKpiValue(id, value, formattedText, tierClass = null) {
   }
 }
 
+let selectedContributorMetricKey = null;
+
+const METRIC_UNIT_LABELS = {
+  fiber: "g",
+  protein: "g",
+  potassium: "mg",
+  magnesium: "mg",
+  calcium: "mg",
+  iron: "mg",
+  vitC: "mg",
+  vitA: "mcg",
+  vitB12: "mcg",
+  calories: "kcal",
+  totalFat: "g",
+  satFat: "g",
+  carbs: "g",
+  sugars: "g",
+  sodium: "mg"
+};
+
+const METRIC_DISPLAY_NAMES = {
+  fiber: "Fiber",
+  protein: "Protein",
+  potassium: "Potassium",
+  magnesium: "Magnesium",
+  calcium: "Calcium",
+  iron: "Iron",
+  vitC: "Vitamin C",
+  vitA: "Vitamin A",
+  vitB12: "Vitamin B12",
+  calories: "Calories",
+  totalFat: "Total Fat",
+  satFat: "Saturated Fat",
+  carbs: "Carbohydrates",
+  sugars: "Sugars",
+  sodium: "Sodium (Salt)"
+};
+
+const PIE_SLICE_COLORS = [
+  "#16a34a",
+  "#0284c7",
+  "#f59e0b",
+  "#ef4444",
+  "#8b5cf6",
+  "#14b8a6",
+  "#ec4899",
+  "#eab308",
+  "#6366f1",
+  "#f97316",
+  "#64748b"
+];
+
+function computeMetricContributors(metricKey) {
+  const rows = [];
+  let grandTotal = 0;
+
+  for (const f of foods || []) {
+    const mGrams = getEffectiveMonthlyGrams(f);
+    if (mGrams <= 0) continue;
+    const lookup = lookupByName?.[normKey(f.name)];
+    const per100g = lookup?.[metricKey];
+    if (typeof per100g !== "number" || !Number.isFinite(per100g) || per100g <= 0) continue;
+
+    const amount = (per100g * mGrams) / 100;
+    if (amount <= 0) continue;
+    grandTotal += amount;
+    rows.push({
+      name: f.name,
+      monthlyGrams: mGrams,
+      per100g,
+      amount
+    });
+  }
+
+  rows.sort((a, b) => b.amount - a.amount || a.name.localeCompare(b.name));
+  const withPct = rows.map((r) => ({
+    ...r,
+    pct: grandTotal > 0 ? (r.amount / grandTotal) * 100 : 0
+  }));
+
+  return {
+    metricKey,
+    label: METRIC_DISPLAY_NAMES[metricKey] || metricKey,
+    unit: METRIC_UNIT_LABELS[metricKey] || "",
+    grandTotal,
+    allContributors: withPct,
+    top10: withPct.slice(0, 10)
+  };
+}
+
+function buildContributorPieSvg(top10, grandTotal, unit) {
+  if (!top10.length || grandTotal <= 0) {
+    return `<p class="hint" style="margin:8px 0;">No monthly intake recorded for this metric yet.</p>`;
+  }
+
+  const slices = top10.map((item, idx) => ({
+    label: item.name,
+    value: item.amount,
+    pct: item.pct,
+    color: PIE_SLICE_COLORS[idx % (PIE_SLICE_COLORS.length - 1)]
+  }));
+
+  const topSum = top10.reduce((acc, item) => acc + item.amount, 0);
+  const restAmount = Math.max(0, grandTotal - topSum);
+  if (restAmount > 1e-6) {
+    slices.push({
+      label: "Other foods",
+      value: restAmount,
+      pct: (restAmount / grandTotal) * 100,
+      color: PIE_SLICE_COLORS[PIE_SLICE_COLORS.length - 1]
+    });
+  }
+
+  const cx = 105;
+  const cy = 105;
+  const rOuter = 92;
+  const rInner = 54;
+  let currentAngle = -Math.PI / 2;
+
+  const paths = slices.map((s) => {
+    const fraction = Math.min(1, Math.max(0, s.value / grandTotal));
+    const sweep = fraction * Math.PI * 2;
+    const titleText = `${s.label}: ${s.pct.toFixed(1)}% (${formatMetricVal(s.value)} ${unit})`;
+
+    if (fraction >= 0.9999) {
+      return `
+        <g>
+          <title>${escapeHtml(titleText)}</title>
+          <circle cx="${cx}" cy="${cy}" r="${(rOuter + rInner) / 2}" fill="none" stroke="${s.color}" stroke-width="${rOuter - rInner}" />
+        </g>
+      `;
+    }
+
+    const startAngle = currentAngle;
+    const endAngle = currentAngle + sweep;
+    currentAngle = endAngle;
+
+    const x1Outer = cx + rOuter * Math.cos(startAngle);
+    const y1Outer = cy + rOuter * Math.sin(startAngle);
+    const x2Outer = cx + rOuter * Math.cos(endAngle);
+    const y2Outer = cy + rOuter * Math.sin(endAngle);
+
+    const x1Inner = cx + rInner * Math.cos(endAngle);
+    const y1Inner = cy + rInner * Math.sin(endAngle);
+    const x2Inner = cx + rInner * Math.cos(startAngle);
+    const y2Inner = cy + rInner * Math.sin(startAngle);
+
+    const largeArc = sweep > Math.PI ? 1 : 0;
+    const d = [
+      `M ${x1Outer.toFixed(2)} ${y1Outer.toFixed(2)}`,
+      `A ${rOuter} ${rOuter} 0 ${largeArc} 1 ${x2Outer.toFixed(2)} ${y2Outer.toFixed(2)}`,
+      `L ${x1Inner.toFixed(2)} ${y1Inner.toFixed(2)}`,
+      `A ${rInner} ${rInner} 0 ${largeArc} 0 ${x2Inner.toFixed(2)} ${y2Inner.toFixed(2)}`,
+      "Z"
+    ].join(" ");
+
+    return `
+      <g>
+        <title>${escapeHtml(titleText)}</title>
+        <path d="${d}" fill="${s.color}" stroke="var(--surface)" stroke-width="1.5" />
+      </g>
+    `;
+  }).join("");
+
+  return `
+    <svg class="contributor-pie-svg" viewBox="0 0 210 210" role="img" aria-label="Monthly nutrient source share chart">
+      ${paths}
+      <text x="${cx}" y="${cy - 5}" text-anchor="middle" class="contributor-pie-center-label">4-Wk Total</text>
+      <text x="${cx}" y="${cy + 14}" text-anchor="middle" class="contributor-pie-center-value">${escapeHtml(formatMetricVal(grandTotal))} ${escapeHtml(unit)}</text>
+    </svg>
+  `;
+}
+
+function renderContributorPanel() {
+  const layoutEl = document.getElementById("dashboardBreakdownLayout");
+  const cardEl = document.getElementById("contributorBreakdownCard");
+  if (!layoutEl || !cardEl) return;
+
+  const showCoverage = openDashboardPanels.has("coverage");
+  const showGuardrail = openDashboardPanels.has("guardrail");
+
+  if (!showCoverage && !showGuardrail) {
+    selectedContributorMetricKey = null;
+  } else if (selectedContributorMetricKey) {
+    const isNutrient = MONTHLY_NUTRIENT_TARGETS.some((t) => t.key === selectedContributorMetricKey);
+    const isGuardrail = MONTHLY_GUARDRAIL_LIMITS.some((g) => g.key === selectedContributorMetricKey);
+    if ((isNutrient && !showCoverage) || (isGuardrail && !showGuardrail)) {
+      selectedContributorMetricKey = null;
+    }
+  }
+
+  const hasContributor = Boolean(selectedContributorMetricKey);
+  layoutEl.classList.toggle("has-contributor", hasContributor);
+  cardEl.classList.toggle("hidden", !hasContributor);
+
+  if (!hasContributor) return;
+
+  const data = computeMetricContributors(selectedContributorMetricKey);
+  setText("contributorPanelTitle", `${data.label} Sources`);
+  setText(
+    "contributorPanelSub",
+    data.grandTotal > 0
+      ? `Share of 4-week monthly intake (${formatMetricVal(data.grandTotal)} ${data.unit})`
+      : "No monthly planned intake for this metric"
+  );
+
+  const pieWrap = document.getElementById("contributorPieWrap");
+  if (pieWrap) {
+    pieWrap.innerHTML = buildContributorPieSvg(data.top10, data.grandTotal, data.unit);
+  }
+
+  const listEl = document.getElementById("contributorTopList");
+  if (listEl) {
+    if (!data.top10.length) {
+      listEl.innerHTML = `<p class="hint" style="margin:0;">Schedule foods containing ${escapeHtml(data.label)} in the Meal Plan to see top contributors.</p>`;
+    } else {
+      listEl.innerHTML = data.top10.map((item, idx) => {
+        const color = PIE_SLICE_COLORS[idx % (PIE_SLICE_COLORS.length - 1)];
+        return `
+          <div class="contributor-row">
+            <div class="contributor-row-left">
+              <span class="contributor-rank">#${idx + 1}</span>
+              <span class="contributor-swatch" style="background:${color};"></span>
+              <div class="contributor-name-wrap">
+                <div class="contributor-name" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</div>
+                <div class="contributor-grams">${escapeHtml(formatMetricVal(item.monthlyGrams))}g / 4-wk (${escapeHtml(formatMetricVal(item.per100g))} ${escapeHtml(data.unit)}/100g)</div>
+              </div>
+            </div>
+            <div class="contributor-row-right">
+              <span class="contributor-pct">${item.pct.toFixed(1)}%</span>
+              <span class="contributor-amt">${escapeHtml(formatMetricVal(item.amount))} ${escapeHtml(data.unit)}</span>
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
+  }
+}
+
 function renderBreakdownPanels() {
+  const layoutEl = document.getElementById("dashboardBreakdownLayout");
   const covPanel = document.getElementById("coverageRatioPanel");
   const grPanel = document.getElementById("guardrailAdherencePanel");
   const covCard = document.getElementById("nutrientKpiCard");
@@ -2797,6 +3037,10 @@ function renderBreakdownPanels() {
 
   const showCoverage = openDashboardPanels.has("coverage");
   const showGuardrail = openDashboardPanels.has("guardrail");
+
+  if (layoutEl) {
+    layoutEl.classList.toggle("hidden", !showCoverage && !showGuardrail);
+  }
 
   covPanel.classList.toggle("hidden", !showCoverage);
   grPanel.classList.toggle("hidden", !showGuardrail);
@@ -2810,7 +3054,10 @@ function renderBreakdownPanels() {
     grCard.setAttribute("aria-expanded", String(showGuardrail));
   }
 
-  if (!showCoverage && !showGuardrail) return;
+  if (!showCoverage && !showGuardrail) {
+    renderContributorPanel();
+    return;
+  }
 
   const { coverageItems, guardrailItems } = computeBreakdowns(foods, lookupByName);
 
@@ -2818,8 +3065,9 @@ function renderBreakdownPanels() {
   if (covListEl && showCoverage) {
     covListEl.innerHTML = coverageItems.map((item) => {
       const cls = getBandColorClass(item.ratio);
+      const isSelected = selectedContributorMetricKey === item.key;
       return `
-        <div class="breakdown-item ${cls}">
+        <div class="breakdown-item breakdown-item-clickable ${cls}${isSelected ? " is-selected" : ""}" data-contributor-metric="${escapeHtml(item.key)}" role="button" tabindex="0" aria-pressed="${isSelected}">
           <div>
             <div class="breakdown-title">${escapeHtml(item.label)}</div>
             <div class="breakdown-sub">${formatMetricVal(item.total)} / ${formatMetricVal(item.target)} 4-wk</div>
@@ -2834,10 +3082,12 @@ function renderBreakdownPanels() {
   if (grListEl && showGuardrail) {
     grListEl.innerHTML = guardrailItems.map((item) => {
       const cls = getBandColorClass(item.adherence);
+      const isSelected = selectedContributorMetricKey === item.key;
+      const displayTitle = item.key === "sodium" ? "Sodium (Salt)" : item.label;
       return `
-        <div class="breakdown-item ${cls}">
+        <div class="breakdown-item breakdown-item-clickable ${cls}${isSelected ? " is-selected" : ""}" data-contributor-metric="${escapeHtml(item.key)}" role="button" tabindex="0" aria-pressed="${isSelected}">
           <div>
-            <div class="breakdown-title">${escapeHtml(item.label)}</div>
+            <div class="breakdown-title">${escapeHtml(displayTitle)}</div>
             <div class="breakdown-sub">${formatMetricVal(item.total)} / ${formatMetricVal(item.limit)} limit</div>
           </div>
           <span class="badge breakdown-metric ${cls}">${item.adherence.toFixed(1)}</span>
@@ -2845,7 +3095,29 @@ function renderBreakdownPanels() {
       `;
     }).join("");
   }
+
+  document.querySelectorAll("[data-contributor-metric]").forEach((el) => {
+    const activate = () => {
+      const key = el.dataset.contributorMetric || null;
+      selectedContributorMetricKey = selectedContributorMetricKey === key ? null : key;
+      renderBreakdownPanels();
+    };
+    el.addEventListener("click", activate);
+    el.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        activate();
+      }
+    });
+  });
+
+  renderContributorPanel();
 }
+
+document.getElementById("closeContributorPanelBtn")?.addEventListener("click", () => {
+  selectedContributorMetricKey = null;
+  renderBreakdownPanels();
+});
 
 function toggleDashboardPanel(panelKey) {
   if (openDashboardPanels.has(panelKey)) {
@@ -3705,6 +3977,8 @@ function renderApp() {
     indicators.servingsPerDay !== null ? indicators.servingsPerDay.toFixed(1) : "—",
     servingsTierClass(indicators.servingsPerDay)
   );
+  renderBreakdownPanels();
+
   const totalMonthlyCost = computeTotalMonthlyCost(foods);
   setKpiValue(
     "monthlyCost",
