@@ -1252,12 +1252,15 @@ document.getElementById("recipeBuilderForm")?.addEventListener("submit", async (
     return;
   }
 
+  let syncedMealEntries = false;
   if (editId) {
     const existing = savedRecipes.find((r) => r.id === editId);
     if (existing) {
+      const prevName = existing.name;
       existing.name = name;
       existing.notes = notes;
       existing.ingredients = ingredients;
+      syncedMealEntries = syncUpdatedRecipeAcrossMealPlan(existing, prevName);
     }
   } else {
     savedRecipes.push({
@@ -1269,9 +1272,76 @@ document.getElementById("recipeBuilderForm")?.addEventListener("submit", async (
   }
 
   resetRecipeForm();
-  renderMealPlan();
-  await persistRecipesToSheet();
+  if (syncedMealEntries) {
+    recalculateMonthlyMetricsForAllFoods();
+    renderApp();
+    await Promise.all([persistRecipesToSheet(), persistMealPlanToSheet()]);
+  } else {
+    renderMealPlan();
+    await persistRecipesToSheet();
+  }
 });
+
+function syncUpdatedRecipeAcrossMealPlan(recipe, previousName = "") {
+  if (!recipe || !Array.isArray(recipe.ingredients) || !Array.isArray(mealEntries)) return false;
+
+  const targetRecipeId = normKey(recipe.id);
+  const targetRecipeName = normKey(recipe.name);
+  const prevRecipeName = normKey(previousName);
+
+  const isRecipeEntry = (entry) => {
+    if (!entry) return false;
+    const eId = normKey(entry.recipeId);
+    const eName = normKey(entry.recipeName);
+    if (targetRecipeId && eId && eId === targetRecipeId) return true;
+    if (targetRecipeName && eName && eName === targetRecipeName) return true;
+    if (prevRecipeName && eName && eName === prevRecipeName) return true;
+    return false;
+  };
+
+  const matchingEntries = mealEntries.filter(isRecipeEntry);
+  if (!matchingEntries.length) return false;
+
+  // Group scheduled meal instances by slot + batch/name
+  const batchGroups = new Map();
+  for (const entry of matchingEntries) {
+    const gKey = entry.recipeBatchId || `${entry.recipeName || recipe.name}::${entry.week}::${entry.day}::${entry.period}`;
+    if (!batchGroups.has(gKey)) {
+      batchGroups.set(gKey, {
+        week: entry.week,
+        day: entry.day,
+        period: entry.period,
+        recipeBatchId: entry.recipeBatchId || gKey,
+        mult: Math.max(0.05, parseNum(entry.recipeMult) ?? 1),
+        baseId: entry.id
+      });
+    }
+  }
+
+  mealEntries = mealEntries.filter((entry) => !isRecipeEntry(entry));
+
+  let idxCounter = 0;
+  for (const grp of batchGroups.values()) {
+    recipe.ingredients.forEach((ing, i) => {
+      const scaledUnits = Math.max(0.05, (Number(ing.units) || 1) * grp.mult);
+      mealEntries.push({
+        id: i === 0 && grp.baseId ? grp.baseId : `mp-${Date.now()}-${idxCounter++}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+        week: grp.week,
+        day: grp.day,
+        period: grp.period,
+        foodName: ing.foodName,
+        units: scaledUnits,
+        qtyLabel: formatMealQuantityText(ing.foodName, scaledUnits),
+        recipeId: recipe.id,
+        recipeName: recipe.name,
+        recipeBatchId: grp.recipeBatchId,
+        recipeMult: grp.mult
+      });
+    });
+  }
+
+  return true;
+}
 
 function syncMealWeekFilterButtons() {
   document.querySelectorAll(".meal-week-filter-btn").forEach((btn) => {
@@ -1318,6 +1388,18 @@ function groupSlotEntriesForDisplay(slotItems) {
 
 let mealPlanFinderQuery = "";
 
+function findMatchingRecipesForQuery(rawQuery) {
+  const q = String(rawQuery ?? "").trim().toLowerCase();
+  if (!q || !Array.isArray(savedRecipes)) return [];
+  return savedRecipes.filter((r) => {
+    if (!r) return false;
+    if (String(r.name || "").toLowerCase().includes(q)) return true;
+    if (String(r.notes || "").toLowerCase().includes(q)) return true;
+    return Array.isArray(r.ingredients) &&
+      r.ingredients.some((ing) => String(ing.foodName || "").toLowerCase().includes(q));
+  });
+}
+
 function recipeMatchesFinderQuery(recipe, rawQuery) {
   const q = String(rawQuery ?? "").trim().toLowerCase();
   if (!q || !recipe) return false;
@@ -1332,34 +1414,42 @@ function entryMatchesFinderQuery(entry, rawQuery) {
   if (!q || !entry) return false;
 
   if (String(entry.foodName || "").toLowerCase().includes(q)) return true;
-  if (String(entry.mealName || "").toLowerCase().includes(q)) return true;
+  if (String(entry.recipeName || "").toLowerCase().includes(q)) return true;
 
-  // Also match if this food belongs to a custom meal whose name/ingredients match
-  const relatedRecipes = savedRecipes.filter((r) => {
-    const matchesRef =
-      (entry.mealName && (normKey(r.id) === normKey(entry.mealName) || normKey(r.name) === normKey(entry.mealName))) ||
-      (Array.isArray(r.ingredients) && r.ingredients.some((ing) => normKey(ing.foodName) === normKey(entry.foodName)));
-    return matchesRef;
+  const matchedRecipes = findMatchingRecipesForQuery(q);
+  if (!matchedRecipes.length) return false;
+
+  return matchedRecipes.some((r) => {
+    const sameRecipeId = r.id && entry.recipeId && normKey(r.id) === normKey(entry.recipeId);
+    const sameRecipeName = r.name && entry.recipeName && normKey(r.name) === normKey(entry.recipeName);
+    const containsFood = Array.isArray(r.ingredients) &&
+      r.ingredients.some((ing) => normKey(ing.foodName) === normKey(entry.foodName));
+    return sameRecipeId || sameRecipeName || containsFood;
   });
-
-  return relatedRecipes.some((r) => recipeMatchesFinderQuery(r, q));
 }
 
 function groupMatchesFinderQuery(grp, rawQuery) {
   const q = String(rawQuery ?? "").trim().toLowerCase();
   if (!q || !grp) return false;
-  if (grp.kind === "meal") {
-    if (String(grp.displayName || grp.mealName || "").toLowerCase().includes(q)) return true;
-    const rec = savedRecipes.find(
-      (r) => normKey(r.id) === normKey(grp.mealName) || normKey(r.name) === normKey(grp.mealName) || normKey(r.name) === normKey(grp.displayName)
-    );
-    if (rec && recipeMatchesFinderQuery(rec, q)) return true;
-    return Array.isArray(grp.items) && grp.items.some((it) => entryMatchesFinderQuery(it, q));
+  if (String(grp.displayName || "").toLowerCase().includes(q)) return true;
+  if (Array.isArray(grp.items) && grp.items.some((it) => entryMatchesFinderQuery(it, q))) {
+    return true;
   }
-  return Array.isArray(grp.items) && grp.items.some((it) => entryMatchesFinderQuery(it, q));
+  if (grp.kind === "meal") {
+    const matchedRecipes = findMatchingRecipesForQuery(q);
+    return matchedRecipes.some((r) =>
+      (r.id && grp.recipeId && normKey(r.id) === normKey(grp.recipeId)) ||
+      (r.name && grp.displayName && normKey(r.name) === normKey(grp.displayName))
+    );
+  }
+  return false;
 }
 
 function syncMealPlanFinderHighlights() {
+  const inputEl = document.getElementById("mealPlanFinderInput");
+  if (inputEl && inputEl.value !== mealPlanFinderQuery) {
+    mealPlanFinderQuery = inputEl.value;
+  }
   const q = String(mealPlanFinderQuery || "").trim().toLowerCase();
   const clearBtn = document.getElementById("clearMealPlanFinderBtn");
   const countEl = document.getElementById("mealPlanFinderCount");
@@ -1375,14 +1465,19 @@ function syncMealPlanFinderHighlights() {
         const grpKey = chip.dataset.mealGrpKey;
         const entryId = chip.dataset.entryId;
         if (grpKey) {
-          const grpItems = mealEntries.filter((e) => buildMealGroupKey(e) === grpKey);
-          const rec = savedRecipes.find(
-            (r) => normKey(r.id) === normKey(grpItems[0]?.mealName) || normKey(r.name) === normKey(grpItems[0]?.mealName)
-          );
-          matched =
-            String(grpItems[0]?.mealName || "").toLowerCase().includes(q) ||
-            (rec ? recipeMatchesFinderQuery(rec, q) : false) ||
-            grpItems.some((it) => entryMatchesFinderQuery(it, q));
+          const grpItems = mealEntries.filter((e) => {
+            const k = e.recipeBatchId || `${e.recipeName}::${e.week}::${e.day}::${e.period}`;
+            return k === grpKey;
+          });
+          const first = grpItems[0];
+          const syntheticGrp = {
+            kind: "meal",
+            key: grpKey,
+            displayName: first?.recipeName || "",
+            recipeId: first?.recipeId || "",
+            items: grpItems
+          };
+          matched = groupMatchesFinderQuery(syntheticGrp, q);
         } else if (entryId) {
           const it = mealEntries.find((e) => e.id === entryId);
           matched = entryMatchesFinderQuery(it, q);
@@ -1409,23 +1504,36 @@ function syncMealPlanFinderHighlights() {
   }
 }
 
-document.getElementById("mealPlanFinderInput")?.addEventListener("input", (e) => {
-  mealPlanFinderQuery = e.target.value || "";
-  syncMealPlanFinderHighlights();
-});
-
-document.getElementById("clearMealPlanFinderBtn")?.addEventListener("click", () => {
-  mealPlanFinderQuery = "";
+function bindMealPlanFinderEvents() {
   const inp = document.getElementById("mealPlanFinderInput");
-  if (inp) {
-    inp.value = "";
-    inp.focus();
+  if (inp && !inp.dataset.finderBound) {
+    inp.dataset.finderBound = "1";
+    const handleFinderChange = (e) => {
+      mealPlanFinderQuery = e.target.value || "";
+      syncMealPlanFinderHighlights();
+    };
+    inp.addEventListener("input", handleFinderChange);
+    inp.addEventListener("change", handleFinderChange);
+    inp.addEventListener("keyup", handleFinderChange);
   }
-  syncMealPlanFinderHighlights();
-});
 
+  const clearBtn = document.getElementById("clearMealPlanFinderBtn");
+  if (clearBtn && !clearBtn.dataset.finderBound) {
+    clearBtn.dataset.finderBound = "1";
+    clearBtn.addEventListener("click", () => {
+      mealPlanFinderQuery = "";
+      const targetInp = document.getElementById("mealPlanFinderInput");
+      if (targetInp) {
+        targetInp.value = "";
+        targetInp.focus();
+      }
+      syncMealPlanFinderHighlights();
+    });
+  }
+}
 
 function renderMealPlan() {
+  bindMealPlanFinderEvents();
   renderSavedRecipesUI();
 
   const boardEl = document.getElementById("mealPlanBoard");
@@ -3865,6 +3973,7 @@ window.addEventListener("load", () => {
   setSortDirection(getSortDirection());
   updateSortSummary(currentSortField, getSortDirection());
   updatePreview();
+  bindMealPlanFinderEvents();
   renderMealPlan();
   setTimeout(initGoogleAuth, 600);
 });
