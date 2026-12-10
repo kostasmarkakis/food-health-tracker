@@ -893,6 +893,22 @@ function findRecipeByValue(val) {
   return savedRecipes.find((r) => r.id === raw || r.id === stripped || normKey(r.name) === k) || null;
 }
 
+function refreshMealEntriesQuantityLabels(targetFoodName = "") {
+  if (!Array.isArray(mealEntries) || !mealEntries.length) return false;
+  const targetKey = normKey(targetFoodName);
+  let changed = false;
+  for (const entry of mealEntries) {
+    if (!entry || !entry.foodName) continue;
+    if (targetKey && normKey(entry.foodName) !== targetKey) continue;
+    const nextLabel = formatMealQuantityText(entry.foodName, entry.units);
+    if (entry.qtyLabel !== nextLabel) {
+      entry.qtyLabel = nextLabel;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 function formatMealQuantityText(foodName, units) {
   const u = Math.max(0.05, Number(units) || 1);
   const food = findFoodByName(foodName);
@@ -942,6 +958,8 @@ function parseMealPlanRows(values) {
 
     if (!MEAL_WEEKS.includes(week) || !day || !period || !foodName) return;
     const safeUnits = units > 0 ? units : 1;
+    const matchedFood = findFoodByName(foodName);
+    const dynamicQtyLabel = matchedFood ? formatMealQuantityText(foodName, safeUnits) : (qtyLabel || formatMealQuantityText(foodName, safeUnits));
     parsed.push({
       id: `mp-${week}-${day}-${period}-${idx}`,
       week,
@@ -949,7 +967,7 @@ function parseMealPlanRows(values) {
       period,
       foodName,
       units: safeUnits,
-      qtyLabel: qtyLabel || formatMealQuantityText(foodName, safeUnits),
+      qtyLabel: dynamicQtyLabel,
       recipeName: recipeName || ""
     });
   });
@@ -1631,7 +1649,10 @@ function renderMealPlan() {
             const firstItem = grp.items[0];
             const isEditingMult = editingMealEntryId === grp.key;
             const isMoving = movingMealEntryId === grp.key;
-            const ingSummary = grp.items.map((it) => `${it.foodName} (${it.qtyLabel || formatMealQuantityText(it.foodName, it.units)})`).join(", ");
+            const ingSummary = grp.items.map((it) => {
+              const liveQty = findFoodByName(it.foodName) ? formatMealQuantityText(it.foodName, it.units) : (it.qtyLabel || formatMealQuantityText(it.foodName, it.units));
+              return `${it.foodName} (${liveQty})`;
+            }).join(", ");
 
             const qtyControlHtml = isEditingMult
               ? `<input type="number" class="meal-qty-inline-input" data-edit-meal-mult-key="${escapeHtml(grp.key)}" min="0.05" step="0.05" value="${escapeHtml(String(grp.mult))}" aria-label="Edit meal multiplier" />`
@@ -1673,7 +1694,7 @@ function renderMealPlan() {
           }
 
           const item = grp.items[0];
-          const displayQty = item.qtyLabel || formatMealQuantityText(item.foodName, item.units);
+          const displayQty = findFoodByName(item.foodName) ? formatMealQuantityText(item.foodName, item.units) : (item.qtyLabel || formatMealQuantityText(item.foodName, item.units));
           const isEditingQty = editingMealEntryId === item.id;
           const isMoving = movingMealEntryId === item.id;
 
@@ -2365,6 +2386,7 @@ async function fetchSheetData() {
     selectedFoodName = null;
   }
 
+  refreshMealEntriesQuantityLabels();
   setStatus(`Synced (${foods.length} items) • ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`);
   renderApp();
   await Promise.all([fetchMealPlanData(), fetchRecipesFromSheet()]);
@@ -2572,8 +2594,34 @@ async function saveDetailFieldEdit(food, fieldKey, rawValue) {
     }
   }
 
+  let mealPlanNeedsSync = false;
+  if (fieldKey === "name" && prevName !== nextVal) {
+    for (const entry of mealEntries) {
+      if (normKey(entry.foodName) === normKey(prevName)) {
+        entry.foodName = nextVal;
+        entry.qtyLabel = formatMealQuantityText(nextVal, entry.units);
+        mealPlanNeedsSync = true;
+      }
+    }
+    for (const rec of savedRecipes) {
+      if (Array.isArray(rec.ingredients)) {
+        rec.ingredients.forEach((ing) => {
+          if (normKey(ing.foodName) === normKey(prevName)) {
+            ing.foodName = nextVal;
+          }
+        });
+      }
+    }
+    saveRecipesToLocal();
+  } else if (fieldKey === "qtyLabel" || fieldKey === "grams") {
+    mealPlanNeedsSync = refreshMealEntriesQuantityLabels(food.name);
+  }
+
   setText("detailPhotoStatus", `Saved ${getFieldLabel(fieldKey)} (press Enter on any value to edit).`);
   renderApp();
+  if (mealPlanNeedsSync) {
+    await persistMealPlanToSheet();
+  }
   return true;
 }
 
