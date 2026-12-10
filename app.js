@@ -1,4 +1,4 @@
-const SCOPES = "https://www.googleapis.com/auth/spreadsheets";
+const SCOPES = "https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive.readonly";
 const NUTRI_MAP = { A: 100, B: 75, C: 50, D: 25, E: 0 };
 const NUTRI_RANK = { A: 5, B: 4, C: 3, D: 2, E: 1 };
 
@@ -574,6 +574,8 @@ document.getElementById("saveSettingsBtn")?.addEventListener("click", () => {
   localStorage.setItem("fht_sheet_id", (document.getElementById("sheetIdInput")?.value || "").trim());
   localStorage.setItem("fht_sheet_name", (document.getElementById("sheetNameInput")?.value || "").trim() || "Overall");
   localStorage.setItem("fht_drive_folder", (document.getElementById("driveFolderInput")?.value || "").trim());
+  resolvedDriveFolderCache = { key: "", id: null };
+  Object.keys(driveGalleryCache).forEach((k) => delete driveGalleryCache[k]);
   document.getElementById("settingsPanel")?.classList.add("hidden");
 
   if (accessToken) {
@@ -946,8 +948,11 @@ function renderDraftIngredientsList() {
   if (!listEl) return;
   ensureDraftIngredients();
 
-  const foodOptionsHtml = foods.length > 0
-    ? foods.map((f) => {
+  const sortedDraftFoods = [...foods].sort((a, b) =>
+    String(a.name || "").localeCompare(String(b.name || ""), undefined, { sensitivity: "base" })
+  );
+  const foodOptionsHtml = sortedDraftFoods.length > 0
+    ? sortedDraftFoods.map((f) => {
         const qBadge = f.qtyLabel ? ` (${f.qtyLabel})` : "";
         return `<option value="${escapeHtml(f.name)}">${escapeHtml(f.name + qBadge)}</option>`;
       }).join("")
@@ -1184,13 +1189,20 @@ function renderMealPlan() {
 
   const visibleWeeks = activeMealWeekFilter > 0 ? [activeMealWeekFilter] : MEAL_WEEKS;
 
-  // Combined dropdown: saved meals + individual foods, using the exact same single row (+) per period
-  const recipeOptionsHtml = savedRecipes.map((r) => {
+  // Combined dropdown: saved meals + individual foods sorted alphabetically in separate groups
+  const sortedRecipes = [...savedRecipes].sort((a, b) =>
+    String(a.name || "").localeCompare(String(b.name || ""), undefined, { sensitivity: "base" })
+  );
+  const sortedFoods = [...foods].sort((a, b) =>
+    String(a.name || "").localeCompare(String(b.name || ""), undefined, { sensitivity: "base" })
+  );
+
+  const recipeOptionsHtml = sortedRecipes.map((r) => {
     const ingSummary = r.ingredients.map((i) => `${formatMetricVal(i.units)}× ${i.foodName}`).join(", ");
     return `<option value="meal:${escapeHtml(r.id)}">Meal: ${escapeHtml(r.name)} (${escapeHtml(ingSummary)})</option>`;
   }).join("");
 
-  const foodOptionsHtml = foods.map((f) => {
+  const foodOptionsHtml = sortedFoods.map((f) => {
     const qBadge = f.qtyLabel ? ` (${f.qtyLabel})` : "";
     return `<option value="${escapeHtml(f.name)}">${escapeHtml(f.name + qBadge)}</option>`;
   }).join("");
@@ -2311,28 +2323,26 @@ function getDetailMetricTone(key, kind, rawValue) {
   const val = Number(rawValue);
   if (!Number.isFinite(val)) return "";
 
+  // Positives: green ONLY when they pass the high threshold; otherwise uncolored
   if (kind === "nutrient") {
     if (val <= 0) return "";
     const goodAt = PER_100G_NUTRIENT_GOOD[key];
-    const warnAt = PER_100G_NUTRIENT_WARN[key];
     if (goodAt !== undefined && val >= goodAt) return "detail-row-good";
-    if (warnAt !== undefined && val >= warnAt) return "detail-row-warn";
     return "";
   }
 
+  // Negatives: red ONLY when they pass the high limit; otherwise uncolored
   if (kind === "guardrail") {
     if (val <= 0) return "";
     const badAt = PER_100G_GUARDRAIL_BAD[key];
-    const warnAt = PER_100G_GUARDRAIL_WARN[key];
     if (badAt !== undefined && val >= badAt) return "detail-row-bad";
-    if (warnAt !== undefined && val >= warnAt) return "detail-row-warn";
     return "";
   }
 
   if (key === "healthScore") {
     if (val >= 70) return "detail-row-good";
     if (val < 45) return "detail-row-bad";
-    return "detail-row-warn";
+    return "";
   }
 
   if (key === "impact") {
@@ -2344,15 +2354,110 @@ function getDetailMetricTone(key, kind, rawValue) {
 }
 
 // --- Google Drive Photos & Product Detail Panel ---
+let resolvedDriveFolderCache = { key: "", id: null };
+
+async function resolveDriveFolderId(rawFolderSetting) {
+  const trimmed = String(rawFolderSetting ?? "").trim();
+  if (!trimmed || !accessToken) return null;
+  if (resolvedDriveFolderCache.key === trimmed && resolvedDriveFolderCache.id) {
+    return resolvedDriveFolderCache.id;
+  }
+
+  // Extract folder ID from a Google Drive folder URL if pasted
+  const urlMatch = trimmed.match(/drive\.google\.com\/(?:drive\/(?:u\/\d+\/)?folders\/|open\?id=)([a-zA-Z0-9_-]+)/);
+  if (urlMatch && urlMatch[1]) {
+    resolvedDriveFolderCache = { key: trimmed, id: urlMatch[1] };
+    return urlMatch[1];
+  }
+
+  // Direct Drive folder ID (no slashes or spaces, 15+ chars)
+  if (/^[a-zA-Z0-9_-]{15,}$/.test(trimmed) && !trimmed.includes("/")) {
+    resolvedDriveFolderCache = { key: trimmed, id: trimmed };
+    return trimmed;
+  }
+
+  // Resolve folder path (e.g. "Food Photos/Catalog" or "Food Photos")
+  const segments = trimmed.split("/").map((s) => s.trim()).filter(Boolean);
+  if (!segments.length) return null;
+
+  let parentId = "root";
+  for (const seg of segments) {
+    const escaped = seg.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+    const q = encodeURIComponent(
+      `name = '${escaped}' and mimeType = 'application/vnd.google-apps.folder' and '${parentId}' in parents and trashed = false`
+    );
+    const searchRes = await fetch(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)&pageSize=5`, {
+      headers: { Authorization: `Bearer ${accessToken}` }
+    });
+    if (!searchRes.ok) return null;
+    const searchData = await searchRes.json();
+    if (Array.isArray(searchData.files) && searchData.files.length > 0) {
+      parentId = searchData.files[0].id;
+    } else {
+      // Create missing subfolder inside parentId
+      const createRes = await fetch("https://www.googleapis.com/drive/v3/files?fields=id", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          name: seg,
+          mimeType: "application/vnd.google-apps.folder",
+          parents: [parentId]
+        })
+      });
+      if (!createRes.ok) return null;
+      const created = await createRes.json();
+      if (!created.id) return null;
+      parentId = created.id;
+    }
+  }
+
+  resolvedDriveFolderCache = { key: trimmed, id: parentId };
+  return parentId;
+}
+
+function extractDriveFileIdFromUrl(url) {
+  const s = String(url ?? "");
+  const m = s.match(/(?:lh3\.googleusercontent\.com\/d\/|drive\.google\.com\/file\/d\/|[?&]id=)([a-zA-Z0-9_-]+)/);
+  return m ? m[1] : null;
+}
+
+async function trashDriveFileIfPossible(fileId) {
+  if (!fileId || !accessToken) return false;
+  try {
+    const res = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}`, {
+      method: "PATCH",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({ trashed: true })
+    });
+    return res.ok;
+  } catch (_) {
+    return false;
+  }
+}
+
 async function fetchDrivePhotosForFood(productName) {
   const key = normKey(productName);
   if (!key || !accessToken) return [];
   if (driveGalleryCache[key]) return driveGalleryCache[key];
 
+  const { driveFolder } = getSettings();
+  const folderId = await resolveDriveFolderId(driveFolder);
+
   const slug = slugifyFoodName(productName);
   const terms = [productName, slug].filter(Boolean);
-  const qParts = terms.map((t) => `name contains '${String(t).replace(/'/g, "\\'")}' and mimeType contains 'image/' and trashed = false`);
-  const q = encodeURIComponent(`(${qParts.join(" or ")})`);
+  const nameClauses = terms.map((t) => `name contains '${String(t).replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`);
+  let queryStr = `(${nameClauses.join(" or ")}) and mimeType contains 'image/' and trashed = false`;
+  if (folderId) {
+    queryStr += ` and '${folderId}' in parents`;
+  }
+
+  const q = encodeURIComponent(queryStr);
   const url = `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,thumbnailLink)&pageSize=20`;
 
   const res = await fetch(url, {
@@ -2379,11 +2484,16 @@ async function uploadPhotoToGoogleDrive(file, productName) {
   }
 
   const { driveFolder } = getSettings();
+  const folderId = await resolveDriveFolderId(driveFolder);
+  if (driveFolder && driveFolder.trim() && !folderId) {
+    throw new Error(`Could not find or create Drive folder "${driveFolder}". Check Drive permissions or re-sign in.`);
+  }
+
   const safeSlug = slugifyFoodName(productName) || "food";
   const ext = (file.name.split(".").pop() || "jpg").toLowerCase().replace(/[^a-z0-9]/g, "") || "jpg";
   const metadata = { name: `${safeSlug}-${Date.now()}.${ext}` };
-  if (driveFolder && /^[a-zA-Z0-9_-]{10,}$/.test(driveFolder.trim()) && !driveFolder.includes("/")) {
-    metadata.parents = [driveFolder.trim()];
+  if (folderId) {
+    metadata.parents = [folderId];
   }
 
   const form = new FormData();
@@ -2503,6 +2613,7 @@ async function renderDetailPanel() {
     try {
       const drivePhotos = await fetchDrivePhotosForFood(food.name);
       for (const dp of drivePhotos) {
+        if (dp.id && hiddenDrivePhotoIds.has(dp.id)) continue;
         if (!photos.some((p) => p.url === dp.url)) {
           photos.push(dp);
         }
@@ -2720,25 +2831,79 @@ document.getElementById("detailPhotoFileInput")?.addEventListener("change", asyn
   }
 });
 
-document.getElementById("removePhotoBtn")?.addEventListener("click", () => {
-  const food = foods.find((f) => f.name === selectedFoodName);
-  if (!food) return;
-  delete productPhotos[normKey(food.name)];
-  saveProductPhotos();
-  setText("detailPhotoStatus", "Saved photo removed.");
-  renderDetailPanel();
-});
+const HIDDEN_DRIVE_PHOTOS_KEY = "fht_hidden_drive_photos";
+let hiddenDrivePhotoIds = (() => {
+  try {
+    const arr = JSON.parse(localStorage.getItem(HIDDEN_DRIVE_PHOTOS_KEY));
+    return new Set(Array.isArray(arr) ? arr : []);
+  } catch (_) {
+    return new Set();
+  }
+})();
 
-document.getElementById("removeAllPhotosBtn")?.addEventListener("click", () => {
+function saveHiddenDrivePhotos() {
+  try {
+    localStorage.setItem(HIDDEN_DRIVE_PHOTOS_KEY, JSON.stringify([...hiddenDrivePhotoIds]));
+  } catch (_) {}
+}
+
+document.getElementById("removePhotoBtn")?.addEventListener("click", async () => {
   const food = foods.find((f) => f.name === selectedFoodName);
   if (!food) return;
   const key = normKey(food.name);
+  const activePhoto = currentDetailPhotos[detailPhotoIndex] || null;
+
+  if (!activePhoto) {
+    delete productPhotos[key];
+    saveProductPhotos();
+    setText("detailPhotoStatus", "No photo to remove.");
+    renderDetailPanel();
+    return;
+  }
+
+  setText("detailPhotoStatus", "Removing photo...");
+  const driveId = activePhoto.id || extractDriveFileIdFromUrl(activePhoto.url);
+  if (productPhotos[key] && productPhotos[key] === activePhoto.url) {
+    delete productPhotos[key];
+    saveProductPhotos();
+  }
+  if (driveId) {
+    hiddenDrivePhotoIds.add(driveId);
+    saveHiddenDrivePhotos();
+    await trashDriveFileIfPossible(driveId);
+  }
+  delete driveGalleryCache[key];
+  if (detailPhotoIndex > 0) detailPhotoIndex -= 1;
+  setText("detailPhotoStatus", "Photo removed.");
+  await renderDetailPanel();
+});
+
+document.getElementById("removeAllPhotosBtn")?.addEventListener("click", async () => {
+  const food = foods.find((f) => f.name === selectedFoodName);
+  if (!food) return;
+  const key = normKey(food.name);
+  setText("detailPhotoStatus", "Removing all photos...");
+
+  const allDriveIds = new Set();
+  const manualId = extractDriveFileIdFromUrl(productPhotos[key]);
+  if (manualId) allDriveIds.add(manualId);
+  for (const p of currentDetailPhotos) {
+    const id = p.id || extractDriveFileIdFromUrl(p.url);
+    if (id) allDriveIds.add(id);
+  }
+
   delete productPhotos[key];
+  saveProductPhotos();
+
+  for (const id of allDriveIds) {
+    hiddenDrivePhotoIds.add(id);
+    await trashDriveFileIfPossible(id);
+  }
+  saveHiddenDrivePhotos();
   delete driveGalleryCache[key];
   detailPhotoIndex = 0;
-  saveProductPhotos();
-  setText("detailPhotoStatus", "All local gallery photos cleared.");
-  renderDetailPanel();
+  setText("detailPhotoStatus", "All photos removed for this product.");
+  await renderDetailPanel();
 });
 
 // --- Lightbox Pop-Up ---
