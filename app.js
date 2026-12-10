@@ -1343,6 +1343,37 @@ function syncUpdatedRecipeAcrossMealPlan(recipe, previousName = "") {
   return true;
 }
 
+function resyncAllSavedMealsInPlan() {
+  if (!Array.isArray(savedRecipes) || !savedRecipes.length || !Array.isArray(mealEntries) || !mealEntries.length) {
+    return 0;
+  }
+  let updatedCount = 0;
+  for (const recipe of savedRecipes) {
+    if (syncUpdatedRecipeAcrossMealPlan(recipe, recipe.name)) {
+      updatedCount += 1;
+    }
+  }
+  return updatedCount;
+}
+
+function bindResyncSavedMealsButton() {
+  const btn = document.getElementById("resyncSavedMealsBtn");
+  if (!btn || btn.dataset.resyncBound) return;
+  btn.dataset.resyncBound = "1";
+  btn.addEventListener("click", async () => {
+    const count = resyncAllSavedMealsInPlan();
+    recalculateMonthlyMetricsForAllFoods();
+    renderApp();
+    await persistMealPlanToSheet();
+    setText(
+      "mealPlanStatus",
+      count > 0
+        ? `Re-applied ${count} saved meal${count === 1 ? "" : "s"} to scheduled slots & recalculated monthly ratios.`
+        : "No scheduled saved meals found to re-apply."
+    );
+  });
+}
+
 function syncMealWeekFilterButtons() {
   document.querySelectorAll(".meal-week-filter-btn").forEach((btn) => {
     const f = Number(btn.dataset.weekFilter) || 0;
@@ -1533,6 +1564,7 @@ function bindMealPlanFinderEvents() {
 }
 
 function renderMealPlan() {
+  bindResyncSavedMealsButton();
   bindMealPlanFinderEvents();
   renderSavedRecipesUI();
 
@@ -3974,6 +4006,7 @@ window.addEventListener("load", () => {
   updateSortSummary(currentSortField, getSortDirection());
   updatePreview();
   bindMealPlanFinderEvents();
+  bindResyncSavedMealsButton();
   renderMealPlan();
   setTimeout(initGoogleAuth, 600);
 });
