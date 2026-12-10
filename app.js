@@ -1158,8 +1158,9 @@ function renderSavedRecipesUI() {
         }).join("")}</ul>`
       : "";
 
+    const isMealCardMatch = recipeMatchesFinderQuery(r, mealPlanFinderQuery);
     return `
-      <div class="saved-recipe-card" data-recipe-id="${escapeHtml(r.id)}">
+      <div class="saved-recipe-card${isMealCardMatch ? " meal-finder-match" : ""}" data-recipe-id="${escapeHtml(r.id)}">
         <div class="saved-recipe-top">
           <div>
             <div class="saved-recipe-title">${escapeHtml(r.name)}</div>
@@ -1315,6 +1316,115 @@ function groupSlotEntriesForDisplay(slotItems) {
   return groups;
 }
 
+let mealPlanFinderQuery = "";
+
+function recipeMatchesFinderQuery(recipe, rawQuery) {
+  const q = String(rawQuery ?? "").trim().toLowerCase();
+  if (!q || !recipe) return false;
+  if (String(recipe.name || "").toLowerCase().includes(q)) return true;
+  if (String(recipe.notes || "").toLowerCase().includes(q)) return true;
+  return Array.isArray(recipe.ingredients) &&
+    recipe.ingredients.some((ing) => String(ing.foodName || "").toLowerCase().includes(q));
+}
+
+function entryMatchesFinderQuery(entry, rawQuery) {
+  const q = String(rawQuery ?? "").trim().toLowerCase();
+  if (!q || !entry) return false;
+
+  if (String(entry.foodName || "").toLowerCase().includes(q)) return true;
+  if (String(entry.mealName || "").toLowerCase().includes(q)) return true;
+
+  // Also match if this food belongs to a custom meal whose name/ingredients match
+  const relatedRecipes = savedRecipes.filter((r) => {
+    const matchesRef =
+      (entry.mealName && (normKey(r.id) === normKey(entry.mealName) || normKey(r.name) === normKey(entry.mealName))) ||
+      (Array.isArray(r.ingredients) && r.ingredients.some((ing) => normKey(ing.foodName) === normKey(entry.foodName)));
+    return matchesRef;
+  });
+
+  return relatedRecipes.some((r) => recipeMatchesFinderQuery(r, q));
+}
+
+function groupMatchesFinderQuery(grp, rawQuery) {
+  const q = String(rawQuery ?? "").trim().toLowerCase();
+  if (!q || !grp) return false;
+  if (grp.kind === "meal") {
+    if (String(grp.displayName || grp.mealName || "").toLowerCase().includes(q)) return true;
+    const rec = savedRecipes.find(
+      (r) => normKey(r.id) === normKey(grp.mealName) || normKey(r.name) === normKey(grp.mealName) || normKey(r.name) === normKey(grp.displayName)
+    );
+    if (rec && recipeMatchesFinderQuery(rec, q)) return true;
+    return Array.isArray(grp.items) && grp.items.some((it) => entryMatchesFinderQuery(it, q));
+  }
+  return Array.isArray(grp.items) && grp.items.some((it) => entryMatchesFinderQuery(it, q));
+}
+
+function syncMealPlanFinderHighlights() {
+  const q = String(mealPlanFinderQuery || "").trim().toLowerCase();
+  const clearBtn = document.getElementById("clearMealPlanFinderBtn");
+  const countEl = document.getElementById("mealPlanFinderCount");
+  if (clearBtn) clearBtn.classList.toggle("hidden", !q);
+
+  const boardEl = document.getElementById("mealPlanBoard");
+  let matchCount = 0;
+
+  if (boardEl) {
+    boardEl.querySelectorAll(".meal-entry-chip").forEach((chip) => {
+      let matched = false;
+      if (q) {
+        const grpKey = chip.dataset.mealGrpKey;
+        const entryId = chip.dataset.entryId;
+        if (grpKey) {
+          const grpItems = mealEntries.filter((e) => buildMealGroupKey(e) === grpKey);
+          const rec = savedRecipes.find(
+            (r) => normKey(r.id) === normKey(grpItems[0]?.mealName) || normKey(r.name) === normKey(grpItems[0]?.mealName)
+          );
+          matched =
+            String(grpItems[0]?.mealName || "").toLowerCase().includes(q) ||
+            (rec ? recipeMatchesFinderQuery(rec, q) : false) ||
+            grpItems.some((it) => entryMatchesFinderQuery(it, q));
+        } else if (entryId) {
+          const it = mealEntries.find((e) => e.id === entryId);
+          matched = entryMatchesFinderQuery(it, q);
+        }
+      }
+      chip.classList.toggle("meal-finder-match", matched);
+      if (matched) matchCount += 1;
+    });
+  }
+
+  document.querySelectorAll("#savedRecipesList .saved-recipe-card").forEach((card) => {
+    const recId = card.dataset.recipeId;
+    const rec = savedRecipes.find((r) => r.id === recId);
+    const matched = q ? recipeMatchesFinderQuery(rec, q) : false;
+    card.classList.toggle("meal-finder-match", matched);
+  });
+
+  if (countEl) {
+    if (!q) {
+      countEl.textContent = "";
+    } else {
+      countEl.textContent = `${matchCount} match${matchCount === 1 ? "" : "es"}`;
+    }
+  }
+}
+
+document.getElementById("mealPlanFinderInput")?.addEventListener("input", (e) => {
+  mealPlanFinderQuery = e.target.value || "";
+  syncMealPlanFinderHighlights();
+});
+
+document.getElementById("clearMealPlanFinderBtn")?.addEventListener("click", () => {
+  mealPlanFinderQuery = "";
+  const inp = document.getElementById("mealPlanFinderInput");
+  if (inp) {
+    inp.value = "";
+    inp.focus();
+  }
+  syncMealPlanFinderHighlights();
+});
+
+
 function renderMealPlan() {
   renderSavedRecipesUI();
 
@@ -1389,8 +1499,9 @@ function renderMealPlan() {
               `
               : "";
 
+            const isMealGrpMatch = groupMatchesFinderQuery(grp, mealPlanFinderQuery);
             return `
-              <div class="meal-entry-chip">
+              <div class="meal-entry-chip${isMealGrpMatch ? " meal-finder-match" : ""}" data-meal-grp-key="${escapeHtml(grp.key)}">
                 <div class="meal-entry-main">
                   <span class="meal-entry-name" title="${escapeHtml(grp.displayName)}">${escapeHtml(grp.displayName)}</span>
                   <span class="meal-entry-sub" title="${escapeHtml(ingSummary)}">${escapeHtml(ingSummary)}</span>
@@ -1432,8 +1543,9 @@ function renderMealPlan() {
             `
             : "";
 
+          const isSingleMatch = groupMatchesFinderQuery(grp, mealPlanFinderQuery);
           return `
-            <div class="meal-entry-chip">
+            <div class="meal-entry-chip${isSingleMatch ? " meal-finder-match" : ""}" data-entry-id="${escapeHtml(item.id)}">
               <div class="meal-entry-main">
                 <span class="meal-entry-name" title="${escapeHtml(item.foodName)}">${escapeHtml(item.foodName)}</span>
                 ${qtyControlHtml}
@@ -1776,6 +1888,8 @@ document.getElementById("reloadMealPlanBtn")?.addEventListener("click", () => {
   } else {
     renderMealPlan();
   }
+
+  syncMealPlanFinderHighlights();
 });
 
 const MEAL_BACKUPS_STORAGE_KEY = "fht_meal_plan_backups_v1";

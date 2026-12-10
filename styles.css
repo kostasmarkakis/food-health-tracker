@@ -1309,3 +1309,66 @@ select {
 .btn-danger:hover {
   background: #b91c1c;
 }
+
+
+.meal-finder-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+}
+
+.meal-finder-label {
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+.meal-finder-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  max-width: 520px;
+}
+
+.meal-finder-input {
+  flex: 1;
+  min-width: 200px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 0.84rem;
+}
+
+.meal-finder-input:focus {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+
+.meal-finder-count {
+  font-size: 0.78rem;
+  white-space: nowrap;
+}
+
+.meal-entry-chip.meal-finder-match,
+.saved-recipe-card.meal-finder-match {
+  border-color: #f59e0b;
+  background: rgba(245, 158, 11, 0.16);
+  box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.45);
+}
+
+[data-theme="light"] .meal-entry-chip.meal-finder-match,
+[data-theme="light"] .saved-recipe-card.meal-finder-match {
+  border-color: #d97706;
+  background: rgba(251, 191, 36, 0.28);
+  box-shadow: 0 0 0 1px rgba(217, 119, 6, 0.35);
+}
