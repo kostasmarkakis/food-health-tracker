@@ -2866,11 +2866,15 @@ function servingsTierClass(value) {
   return n < 5 ? "tier-low" : "tier-green";
 }
 
-function getBandColorClass(rawValue) {
+function getBandColorClass(rawValue, options = {}) {
   const v = Number(rawValue);
   if (!Number.isFinite(v)) return "";
   if (v < 50) return "band-purple";
   if (v < 75) return "band-red";
+  if (options.guardrail) {
+    if (v < 90) return "band-blue";
+    return "band-green";
+  }
   if (v < 100) return "band-orange";
   if (v <= 110) return "band-blue";
   return "band-green";
@@ -3188,7 +3192,7 @@ function renderBreakdownPanels() {
   const grListEl = document.getElementById("guardrailAdherenceList");
   if (grListEl && showGuardrail) {
     grListEl.innerHTML = guardrailItems.map((item) => {
-      const cls = getBandColorClass(item.adherence);
+      const cls = getBandColorClass(item.adherence, { guardrail: true });
       const isSelected = selectedContributorMetricKey === item.key;
       const displayTitle = item.key === "sodium" ? "Sodium (Salt)" : item.label;
       return `
