@@ -716,6 +716,20 @@ function loadPersistedAccessToken() {
   return "";
 }
 
+async function clearAppCachesOnLogin() {
+  resolvedDriveFolderCache = { key: "", id: null };
+  Object.keys(driveGalleryCache).forEach((k) => delete driveGalleryCache[k]);
+  currentDetailPhotos = [];
+  detailPhotoIndex = 0;
+
+  if (typeof window !== "undefined" && "caches" in window && typeof caches.keys === "function") {
+    try {
+      const cacheKeys = await caches.keys();
+      await Promise.all(cacheKeys.map((key) => caches.delete(key)));
+    } catch (_) {}
+  }
+}
+
 function markConnectedUi(statusMessage = "") {
   const authBtn = document.getElementById("authBtn");
   if (authBtn) authBtn.textContent = "Connected ✓";
@@ -740,8 +754,10 @@ function initGoogleAuth() {
       accessToken = resp.access_token;
       savePersistedAccessToken(resp.access_token, resp.expires_in);
       silentRefreshAttempted = true;
-      markConnectedUi("Synced with Google Sheets");
-      fetchSheetData();
+      void clearAppCachesOnLogin().finally(() => {
+        markConnectedUi("Synced with Google Sheets");
+        fetchSheetData();
+      });
     }
   });
 }
