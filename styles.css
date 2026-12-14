@@ -1593,3 +1593,21 @@ select {
   color: #166534;
   border-color: rgba(22, 101, 52, 0.25);
 }
+
+
+.detail-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.btn-danger {
+  background: var(--danger);
+  color: #ffffff;
+  border: 1px solid var(--danger);
+}
+
+.btn-danger:hover {
+  filter: brightness(0.92);
+}

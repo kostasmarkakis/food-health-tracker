@@ -3582,6 +3582,146 @@ function closeProductDetail() {
 
 document.getElementById("closeDetailBtn")?.addEventListener("click", closeProductDetail);
 
+async function getNumericSheetId(spreadsheetId, tabTitle) {
+  if (!accessToken || !spreadsheetId || !tabTitle) return null;
+  try {
+    const res = await fetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}?fields=sheets.properties(sheetId,title)`,
+      { headers: { Authorization: `Bearer ${accessToken}` } }
+    );
+    if (!res.ok) return null;
+    const data = await res.json();
+    const match = Array.isArray(data.sheets)
+      ? data.sheets.find((s) => s.properties?.title === tabTitle)
+      : null;
+    return match && typeof match.properties?.sheetId === "number" ? match.properties.sheetId : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function deleteSheetRowByNumber(spreadsheetId, tabTitle, rowNumber) {
+  if (!accessToken || !spreadsheetId || !tabTitle || !rowNumber || rowNumber < 2) return false;
+  const numericSheetId = await getNumericSheetId(spreadsheetId, tabTitle);
+  if (numericSheetId === null) return false;
+
+  const startIndex = rowNumber - 1; // 0-based inclusive
+  const endIndex = rowNumber;      // 0-based exclusive
+  const res = await fetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        requests: [
+          {
+            deleteDimension: {
+              range: {
+                sheetId: numericSheetId,
+                dimension: "ROWS",
+                startIndex,
+                endIndex
+              }
+            }
+          }
+        ]
+      })
+    }
+  );
+  return res.ok;
+}
+
+async function deleteFoodItem(food) {
+  if (!food || !food.name) return;
+  const foodName = food.name;
+  const key = normKey(foodName);
+  const confirmed = confirm(`Delete "${foodName}" from your food catalog? This will also remove it from scheduled meals and saved recipes.`);
+  if (!confirmed) return;
+
+  setText("detailPhotoStatus", `Deleting "${foodName}"...`);
+
+  if (accessToken && food.rowNumber) {
+    const { sheetId, sheetName } = getSettings();
+    const deletedMain = await deleteSheetRowByNumber(sheetId, sheetName, food.rowNumber);
+    if (!deletedMain) {
+      setText("detailPhotoStatus", `Failed to delete row ${food.rowNumber} from "${sheetName}".`);
+      return;
+    }
+
+    const lookupRow = lookupRowIndexByKey[key];
+    if (lookupRow) {
+      await deleteSheetRowByNumber(sheetId, "Lookup", lookupRow).catch(() => {});
+    }
+
+    // Re-sync from sheet so rowNumber & lookupRowIndexByKey reflect compacted rows accurately
+    if (selectedFoodName === foodName) {
+      selectedFoodName = null;
+      editingDetailField = null;
+      document.getElementById("productDetailPanel")?.classList.add("hidden");
+      document.getElementById("catalogLayout")?.classList.remove("has-detail");
+    }
+    if (productPhotos[key]) {
+      delete productPhotos[key];
+      saveProductPhotos();
+    }
+    delete lookupByName[key];
+    delete lookupRowIndexByKey[key];
+    delete driveGalleryCache[key];
+
+    mealEntries = mealEntries.filter((e) => normKey(e.foodName) !== key);
+    savedRecipes = savedRecipes
+      .map((r) => ({
+        ...r,
+        ingredients: Array.isArray(r.ingredients)
+          ? r.ingredients.filter((ing) => normKey(ing.foodName) !== key)
+          : []
+      }))
+      .filter((r) => r.ingredients.length > 0);
+    saveRecipesToLocal();
+
+    await fetchSheetData();
+    await Promise.all([persistMealPlanToSheet(), persistRecipesToSheet()]);
+    return;
+  }
+
+  // Local / offline fallback (no Google Sheet row deletion needed)
+  foods = foods.filter((f) => normKey(f.name) !== key);
+  if (productPhotos[key]) {
+    delete productPhotos[key];
+    saveProductPhotos();
+  }
+  delete lookupByName[key];
+  delete lookupRowIndexByKey[key];
+  delete driveGalleryCache[key];
+  mealEntries = mealEntries.filter((e) => normKey(e.foodName) !== key);
+  savedRecipes = savedRecipes
+    .map((r) => ({
+      ...r,
+      ingredients: Array.isArray(r.ingredients)
+        ? r.ingredients.filter((ing) => normKey(ing.foodName) !== key)
+        : []
+    }))
+    .filter((r) => r.ingredients.length > 0);
+  saveRecipesToLocal();
+
+  if (selectedFoodName === foodName) {
+    closeProductDetail();
+  }
+  recalculateMonthlyMetricsForAllFoods();
+  renderApp();
+}
+
+document.getElementById("deleteFoodBtn")?.addEventListener("click", async () => {
+  const food = foods.find((f) => f.name === selectedFoodName);
+  if (!food) return;
+  await deleteFoodItem(food);
+});
+
+
+
 function getDetailFieldRawValue(food, fieldKey) {
   if (fieldKey === "name") return food.name ?? "";
   if (fieldKey === "qtyLabel") return food.qtyLabel ?? "";
