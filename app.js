@@ -677,7 +677,51 @@ document.getElementById("saveSettingsBtn")?.addEventListener("click", async () =
   }
 });
 
-// --- Google OAuth ---
+// --- Google OAuth Session Persistence & Silent Refresh ---
+const AUTH_SESSION_STORAGE_KEY = "fht_google_oauth_session_v1";
+let tokenExpiryMs = 0;
+let silentRefreshAttempted = false;
+
+function savePersistedAccessToken(token, expiresInSec = 3600) {
+  if (!token) return;
+  const ttlSec = Math.max(60, Number(expiresInSec) || 3600);
+  tokenExpiryMs = Date.now() + ttlSec * 1000;
+  try {
+    localStorage.setItem(
+      AUTH_SESSION_STORAGE_KEY,
+      JSON.stringify({ accessToken: token, expiresAt: tokenExpiryMs })
+    );
+  } catch (_) {}
+}
+
+function clearPersistedAccessToken() {
+  accessToken = null;
+  tokenExpiryMs = 0;
+  try {
+    localStorage.removeItem(AUTH_SESSION_STORAGE_KEY);
+  } catch (_) {}
+}
+
+function loadPersistedAccessToken() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(AUTH_SESSION_STORAGE_KEY));
+    if (!raw || typeof raw.accessToken !== "string" || !raw.accessToken) return "";
+    const expiresAt = Number(raw.expiresAt) || 0;
+    // Keep token if it still has at least 30 seconds left
+    if (expiresAt > Date.now() + 30000) {
+      tokenExpiryMs = expiresAt;
+      return raw.accessToken;
+    }
+  } catch (_) {}
+  return "";
+}
+
+function markConnectedUi(statusMessage = "") {
+  const authBtn = document.getElementById("authBtn");
+  if (authBtn) authBtn.textContent = "Connected ✓";
+  if (statusMessage) setStatus(statusMessage);
+}
+
 function initGoogleAuth() {
   const { clientId } = getSettings();
   if (!clientId || !window.google?.accounts?.oauth2) return;
@@ -686,16 +730,41 @@ function initGoogleAuth() {
     scope: SCOPES,
     callback: (resp) => {
       if (resp.error) {
-        setStatus("Auth error: " + resp.error);
+        if (resp.error === "popup_closed_by_user" || resp.error === "access_denied" || resp.error === "interaction_required") {
+          setStatus("Sign in with Google required to sync");
+        } else {
+          setStatus("Auth error: " + resp.error);
+        }
         return;
       }
       accessToken = resp.access_token;
-      const authBtn = document.getElementById("authBtn");
-      if (authBtn) authBtn.textContent = "Connected ✓";
-      setStatus("Synced with Google Sheets");
+      savePersistedAccessToken(resp.access_token, resp.expires_in);
+      silentRefreshAttempted = true;
+      markConnectedUi("Synced with Google Sheets");
       fetchSheetData();
     }
   });
+}
+
+function restoreSessionOnLoad() {
+  const savedToken = loadPersistedAccessToken();
+  initGoogleAuth();
+  if (savedToken) {
+    accessToken = savedToken;
+    markConnectedUi("Restored session — syncing...");
+    fetchSheetData();
+    return;
+  }
+
+  // Try silent token renewal once if Google Identity Services is ready and a Client ID is saved
+  const { clientId } = getSettings();
+  if (clientId && window.google?.accounts?.oauth2 && !silentRefreshAttempted) {
+    silentRefreshAttempted = true;
+    try {
+      if (!tokenClient) initGoogleAuth();
+      tokenClient?.requestAccessToken({ prompt: "none" });
+    } catch (_) {}
+  }
 }
 
 function requestToken(prompt = "") {
@@ -2336,7 +2405,7 @@ async function fetchSheetData() {
   const data = await mainRes.json();
   if (data.error) {
     if (mainRes.status === 401) {
-      accessToken = null;
+      clearPersistedAccessToken();
       const authBtn = document.getElementById("authBtn");
       if (authBtn) authBtn.textContent = "Sign in with Google";
       setStatus("Session expired — click Sign in with Google");
@@ -4679,5 +4748,5 @@ window.addEventListener("load", () => {
   bindMealPlanFinderEvents();
   bindResyncSavedMealsButton();
   renderMealPlan();
-  setTimeout(initGoogleAuth, 600);
+  setTimeout(restoreSessionOnLoad, 400);
 });
