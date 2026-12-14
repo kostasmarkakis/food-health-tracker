@@ -3369,6 +3369,36 @@ async function trashDriveFileIfPossible(fileId) {
   }
 }
 
+function stripImageExtension(filename) {
+  return String(filename || "").replace(/\.[a-z0-9]{2,5}$/i, "");
+}
+
+function normalizePhotoMatchKey(val) {
+  // Strip trailing timestamp/id suffix if present (e.g. "praso-1700000000000" -> "praso"), while keeping exact plain names ("praso")
+  const base = normKey(stripImageExtension(val)).replace(/[-_]?\d{6,}$/, "");
+  return base.replace(/[^a-z0-9]+/g, "");
+}
+
+function fileMatchesFoodName(fileName, productName) {
+  const cleanFile = stripImageExtension(fileName);
+  if (!cleanFile || !productName) return false;
+
+  // Exact or case/whitespace/punctuation/accent-insensitive match (e.g. "Praso.jpg" -> "Praso")
+  if (normKey(cleanFile) === normKey(productName)) return true;
+  if (slugifyFoodName(cleanFile) === slugifyFoodName(productName)) return true;
+
+  const targetCompact = normalizePhotoMatchKey(productName);
+  const fileCompact = normalizePhotoMatchKey(cleanFile);
+  if (targetCompact && fileCompact && fileCompact === targetCompact) return true;
+
+  // Also allow app-uploaded format `<slug>-<digits>`
+  const slug = slugifyFoodName(productName);
+  const fileSlug = slugifyFoodName(cleanFile);
+  if (slug && fileSlug && fileSlug.startsWith(slug + "-")) return true;
+
+  return false;
+}
+
 async function fetchDrivePhotosForFood(productName) {
   const key = normKey(productName);
   if (!key || !accessToken) return [];
@@ -3377,29 +3407,34 @@ async function fetchDrivePhotosForFood(productName) {
   const { driveFolder } = getSettings();
   const folderId = await resolveDriveFolderId(driveFolder);
 
-  const slug = slugifyFoodName(productName);
-  const terms = [productName, slug].filter(Boolean);
-  const nameClauses = terms.map((t) => `name contains '${String(t).replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`);
-  let queryStr = `(${nameClauses.join(" or ")}) and mimeType contains 'image/' and trashed = false`;
+  let queryStr = `mimeType contains 'image/' and trashed = false`;
   if (folderId) {
     queryStr += ` and '${folderId}' in parents`;
+  } else {
+    const slug = slugifyFoodName(productName);
+    const terms = Array.from(new Set([productName, slug, key].map((t) => String(t || "").trim()).filter(Boolean)));
+    const nameClauses = terms.map((t) => `name contains '${String(t).replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`);
+    if (nameClauses.length) {
+      queryStr += ` and (${nameClauses.join(" or ")})`;
+    }
   }
 
   const q = encodeURIComponent(queryStr);
-  const url = `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,thumbnailLink)&pageSize=20`;
+  const url = `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,thumbnailLink)&pageSize=50`;
 
   const res = await fetch(url, {
     headers: { Authorization: `Bearer ${accessToken}` }
   });
   if (!res.ok) return [];
   const data = await res.json();
-  const items = Array.isArray(data.files)
-    ? data.files.map((f) => ({
-      id: f.id,
-      name: f.name || productName,
-      url: `https://lh3.googleusercontent.com/d/${f.id}`
-    }))
-    : [];
+  const rawFiles = Array.isArray(data.files) ? data.files : [];
+  const matchedFiles = rawFiles.filter((f) => fileMatchesFoodName(f.name || "", productName));
+
+  const items = matchedFiles.map((f) => ({
+    id: f.id,
+    name: f.name || productName,
+    url: `https://lh3.googleusercontent.com/d/${f.id}`
+  }));
 
   driveGalleryCache[key] = items;
   return items;
