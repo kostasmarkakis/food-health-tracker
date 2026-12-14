@@ -2389,7 +2389,7 @@ async function fetchSheetData() {
   refreshMealEntriesQuantityLabels();
   setStatus(`Synced (${foods.length} items) • ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`);
   renderApp();
-  await Promise.all([fetchMealPlanData(), fetchRecipesFromSheet()]);
+  await Promise.all([fetchMealPlanData(), fetchRecipesFromSheet(), prefetchDrivePhotoIndicators()]);
 }
 
 async function appendFoodRow(item) {
@@ -3420,6 +3420,55 @@ async function fetchDrivePhotoBlobUrl(fileId) {
   }
 }
 
+async function prefetchDrivePhotoIndicators() {
+  if (!accessToken || !Array.isArray(foods) || !foods.length) return;
+  try {
+    const { driveFolder } = getSettings();
+    const folderId = await resolveDriveFolderId(driveFolder);
+
+    let queryStr = `mimeType contains 'image/' and trashed = false`;
+    if (folderId) {
+      queryStr += ` and '${folderId}' in parents`;
+    }
+
+    const q = encodeURIComponent(queryStr);
+    const url = `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,thumbnailLink)&pageSize=500`;
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${accessToken}` }
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    const allFiles = Array.isArray(data.files) ? data.files : [];
+
+    for (const f of foods) {
+      const key = normKey(f.name);
+      if (!key) continue;
+      const matched = allFiles.filter(
+        (df) => df.id && !hiddenDrivePhotoIds.has(df.id) && fileMatchesFoodName(df.name || "", f.name)
+      );
+      driveGalleryCache[key] = matched.map((df) => {
+        const hiResThumb = df.thumbnailLink ? String(df.thumbnailLink).replace(/=s\d+$/, "=s1600") : "";
+        return {
+          id: df.id,
+          name: df.name || f.name,
+          url: `https://lh3.googleusercontent.com/d/${df.id}`,
+          fallbackUrl: hiResThumb
+        };
+      });
+    }
+
+    renderCatalog();
+  } catch (_) {}
+}
+
+function foodHasImage(foodName) {
+  const key = normKey(foodName);
+  if (!key) return false;
+  if (productPhotos[key]) return true;
+  const cached = driveGalleryCache[key];
+  return Array.isArray(cached) && cached.some((dp) => !dp.id || !hiddenDrivePhotoIds.has(dp.id));
+}
+
 async function fetchDrivePhotosForFood(productName) {
   const key = normKey(productName);
   if (!key || !accessToken) return [];
@@ -3611,6 +3660,7 @@ async function renderDetailPanel() {
   }
 
   currentDetailPhotos = photos;
+  renderCatalog();
   const galleryEl = document.getElementById("detailPhotoGallery");
   const placeholderEl = document.getElementById("detailPhotoPlaceholder");
 
@@ -4178,9 +4228,18 @@ function renderCatalog() {
   const bodyRows = filtered.map((f) => {
     const metricCells = visibleCols.map((key) => renderColumnCell(f, key)).join("");
     const isSelected = selectedFoodName === f.name;
+    const hasPhoto = foodHasImage(f.name);
+    const photoBadgeHtml = hasPhoto
+      ? `<span class="food-photo-indicator" title="Has product photo" aria-label="Has product photo">📷</span>`
+      : "";
     return `
       <tr data-food="${escapeHtml(f.name)}" class="${isSelected ? "selected-row" : ""}" style="cursor:pointer;">
-        <td><button type="button" class="food-name-link" data-open-food="${escapeHtml(f.name)}">${escapeHtml(f.name)}</button></td>
+        <td>
+          <div class="food-name-cell">
+            <button type="button" class="food-name-link" data-open-food="${escapeHtml(f.name)}">${escapeHtml(f.name)}</button>
+            ${photoBadgeHtml}
+          </div>
+        </td>
         ${metricCells}
       </tr>
     `;
