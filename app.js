@@ -1762,7 +1762,7 @@ function renderMealPlan() {
       }
 
       return `
-        <section class="meal-day-card">
+        <section id="meal-day-w${weekNum}-${dayName.toLowerCase()}" data-meal-day="${escapeHtml(dayName)}" data-meal-week="${weekNum}" class="meal-day-card">
           <div class="meal-day-header">
             <h4 class="meal-day-title">${escapeHtml(dayName)}</h4>
             ${dayItems.length > 0 ? `
@@ -2270,14 +2270,52 @@ document.getElementById("importMealPlanJsonInput")?.addEventListener("change", a
   }
 });
 
-document.querySelectorAll("[data-jump-week]").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    const w = Number(btn.dataset.jumpWeek) || 1;
-    if (activeMealWeekFilter > 0 && activeMealWeekFilter !== w) {
-      activeMealWeekFilter = w;
-      renderMealPlan();
+function jumpToMealDay(dayName) {
+  if (!dayName) return;
+  const boardEl = document.getElementById("mealPlanBoard");
+  if (!boardEl) return;
+
+  const cards = Array.from(boardEl.querySelectorAll(`.meal-day-card[data-meal-day="${dayName}"]`));
+  if (!cards.length) return;
+
+  let targetCard = cards[0];
+  if (cards.length > 1) {
+    const measured = cards.map((el) => ({
+      el,
+      height: el.getBoundingClientRect().height || el.offsetHeight || 0
+    }));
+    const heights = measured.map((m) => m.height);
+    const minH = Math.min(...heights);
+    const maxH = Math.max(...heights);
+
+    // If days are unbalanced across weeks (diff > 2px), go to the day card with the largest height
+    if (maxH - minH > 2) {
+      let tallest = measured[0];
+      for (const item of measured) {
+        if (item.height > tallest.height) {
+          tallest = item;
+        }
+      }
+      targetCard = tallest.el;
+    } else if (activeMealWeekFilter > 0) {
+      const activeMatch = cards.find((el) => Number(el.dataset.mealWeek) === activeMealWeekFilter);
+      if (activeMatch) targetCard = activeMatch;
     }
-    document.getElementById(`meal-week-${w}`)?.scrollIntoView({ behavior: "smooth", inline: "start", block: "nearest" });
+  }
+
+  targetCard.scrollIntoView({ behavior: "smooth", inline: "nearest", block: "center" });
+  targetCard.classList.remove("meal-day-jump-highlight");
+  void targetCard.offsetWidth;
+  targetCard.classList.add("meal-day-jump-highlight");
+  window.setTimeout(() => {
+    targetCard.classList.remove("meal-day-jump-highlight");
+  }, 1300);
+}
+
+document.querySelectorAll("[data-jump-day]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const dayName = btn.dataset.jumpDay || "";
+    jumpToMealDay(dayName);
   });
 });
 
