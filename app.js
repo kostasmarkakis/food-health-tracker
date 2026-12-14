@@ -3399,6 +3399,27 @@ function fileMatchesFoodName(fileName, productName) {
   return false;
 }
 
+const driveBlobUrlCache = {};
+
+async function fetchDrivePhotoBlobUrl(fileId) {
+  if (!fileId || !accessToken) return "";
+  if (driveBlobUrlCache[fileId]) return driveBlobUrlCache[fileId];
+  try {
+    const res = await fetch(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`,
+      { headers: { Authorization: `Bearer ${accessToken}` } }
+    );
+    if (!res.ok) return "";
+    const blob = await res.blob();
+    if (!blob || !blob.size) return "";
+    const objectUrl = URL.createObjectURL(blob);
+    driveBlobUrlCache[fileId] = objectUrl;
+    return objectUrl;
+  } catch (_) {
+    return "";
+  }
+}
+
 async function fetchDrivePhotosForFood(productName) {
   const key = normKey(productName);
   if (!key || !accessToken) return [];
@@ -3430,11 +3451,15 @@ async function fetchDrivePhotosForFood(productName) {
   const rawFiles = Array.isArray(data.files) ? data.files : [];
   const matchedFiles = rawFiles.filter((f) => fileMatchesFoodName(f.name || "", productName));
 
-  const items = matchedFiles.map((f) => ({
-    id: f.id,
-    name: f.name || productName,
-    url: `https://lh3.googleusercontent.com/d/${f.id}`
-  }));
+  const items = matchedFiles.map((f) => {
+    const hiResThumb = f.thumbnailLink ? String(f.thumbnailLink).replace(/=s\d+$/, "=s1600") : "";
+    return {
+      id: f.id,
+      name: f.name || productName,
+      url: `https://lh3.googleusercontent.com/d/${f.id}`,
+      fallbackUrl: hiResThumb
+    };
+  });
 
   driveGalleryCache[key] = items;
   return items;
@@ -3620,6 +3645,29 @@ async function renderDetailPanel() {
       galleryEl.classList.remove("hidden");
       placeholderEl.classList.add("hidden");
 
+      const mainImgEl = galleryEl.querySelector(".detail-photo-main");
+      if (mainImgEl) {
+        let triedFallback = false;
+        let triedBlob = false;
+        mainImgEl.addEventListener("error", async () => {
+          if (!triedFallback && activePhoto.fallbackUrl && mainImgEl.src !== activePhoto.fallbackUrl) {
+            triedFallback = true;
+            mainImgEl.src = activePhoto.fallbackUrl;
+            return;
+          }
+          if (!triedBlob && activePhoto.id) {
+            triedBlob = true;
+            const blobUrl = await fetchDrivePhotoBlobUrl(activePhoto.id);
+            if (blobUrl) {
+              activePhoto.url = blobUrl;
+              mainImgEl.src = blobUrl;
+              return;
+            }
+          }
+          setText("detailPhotoStatus", `Preview unavailable for ${activePhoto.name} — click image to retry or open.`);
+        });
+      }
+
       document.getElementById("prevPhotoBtn")?.addEventListener("click", () => {
         detailPhotoIndex = (detailPhotoIndex - 1 + photos.length) % photos.length;
         renderDetailPanel();
@@ -3628,7 +3676,7 @@ async function renderDetailPanel() {
         detailPhotoIndex = (detailPhotoIndex + 1) % photos.length;
         renderDetailPanel();
       });
-      galleryEl.querySelector(".detail-photo-main")?.addEventListener("click", () => {
+      mainImgEl?.addEventListener("click", () => {
         openPhotoLightbox(detailPhotoIndex);
       });
       galleryEl.querySelectorAll(".detail-mini-thumb-btn").forEach((btn) => {
@@ -3893,8 +3941,21 @@ function syncPhotoLightboxView() {
   const activePhoto = currentDetailPhotos[detailPhotoIndex];
   const hasMultiple = currentDetailPhotos.length > 1;
 
-  imgEl.src = activePhoto.url;
   imgEl.alt = activePhoto.name;
+  imgEl.src = activePhoto.url;
+  imgEl.onerror = async () => {
+    if (activePhoto.fallbackUrl && imgEl.src !== activePhoto.fallbackUrl) {
+      imgEl.src = activePhoto.fallbackUrl;
+      return;
+    }
+    if (activePhoto.id) {
+      const blobUrl = await fetchDrivePhotoBlobUrl(activePhoto.id);
+      if (blobUrl && imgEl.src !== blobUrl) {
+        activePhoto.url = blobUrl;
+        imgEl.src = blobUrl;
+      }
+    }
+  };
   if (captionEl) captionEl.textContent = activePhoto.name;
   if (counterEl) counterEl.textContent = `${detailPhotoIndex + 1} / ${currentDetailPhotos.length}`;
 
